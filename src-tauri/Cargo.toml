@@ -33,4 +33,7 @@ windows = { version = "0.62.2", features = ["Graphics_Capture", "Win32_Graphics_
 windows-core = "0.62.2"
 microseh = "1.1.2"
 tauri-plugin-store = "2"
+async-openai = { version = "0.31.1", features = ["types"] }
+anyhow_serde = "1.0.101"
+tauri-plugin-devtools = "2.0.1"
 

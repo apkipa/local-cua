@@ -2,7 +2,7 @@ pub mod win32;
 
 use std::{num::NonZeroIsize, sync::Arc};
 
-use anyhow::Context;
+use anyhow_serde::Context;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rect {
@@ -18,7 +18,7 @@ pub struct Win32CapturePicker {
 }
 
 impl Win32CapturePicker {
-    pub fn from_window(handle: Win32WindowHandle) -> anyhow::Result<Self> {
+    pub fn from_window(handle: Win32WindowHandle) -> crate::error::Result<Self> {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Shell::IInitializeWithWindow;
         use windows_core::Interface;
@@ -30,7 +30,7 @@ impl Win32CapturePicker {
         Ok(Self { picker })
     }
 
-    pub async fn pick_source(&self) -> anyhow::Result<Arc<dyn Win32CaptureSource>> {
+    pub async fn pick_source(&self) -> crate::error::Result<Arc<dyn Win32CaptureSource>> {
         let item = self.picker.PickSingleItemAsync()?.await?;
         let native_handle = unsafe { win32::try_extract_native_handle_from_item(&item) };
         let native_handle =
@@ -45,7 +45,7 @@ impl Win32CapturePicker {
 }
 
 pub trait Win32CaptureSource {
-    fn start_capture(&self) -> anyhow::Result<Win32CaptureSession>;
+    fn start_capture(&self) -> crate::error::Result<Win32CaptureSession>;
     fn bounds(&self) -> Rect;
     fn native_handle(&self) -> Win32NativeHandle;
 }
@@ -81,7 +81,7 @@ pub struct Win32WindowCaptureSource {
 }
 
 impl Win32CaptureSource for Win32WindowCaptureSource {
-    fn start_capture(&self) -> anyhow::Result<Win32CaptureSession> {
+    fn start_capture(&self) -> crate::error::Result<Win32CaptureSession> {
         // Implementation details would go here
         unimplemented!()
     }
@@ -103,7 +103,7 @@ pub struct Win32MonitorCaptureSource {
 }
 
 impl Win32CaptureSource for Win32MonitorCaptureSource {
-    fn start_capture(&self) -> anyhow::Result<Win32CaptureSession> {
+    fn start_capture(&self) -> crate::error::Result<Win32CaptureSession> {
         // Implementation details would go here
         unimplemented!()
     }

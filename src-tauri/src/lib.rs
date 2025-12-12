@@ -2,10 +2,31 @@
 pub mod agent;
 pub mod capture;
 pub mod config;
+pub mod error;
+pub mod types;
 
+use crate::{
+    config::AppPreferences,
+    types::{AppMessageEvent, ChatState},
+};
+use async_openai::types::chat::ChatCompletionRequestMessage;
 use std::sync::Mutex;
+use tauri::{Manager, State, ipc::Channel};
+use tauri_plugin_store::StoreExt;
 
-static COUNTER: Mutex<i32> = Mutex::new(0);
+#[derive(Default)]
+pub struct AppStateInner {
+    pub chat_state: ChatState,
+    pub channel: Option<Channel<AppMessageEvent>>,
+}
+
+pub type AppState = Mutex<AppStateInner>;
+
+pub fn get_app_config(app: &tauri::AppHandle) -> error::Result<AppPreferences> {
+    let store = app.store("app-store.json")?;
+    let value = store.get("app_preferences").unwrap_or_default();
+    Ok(serde_json::from_value(value)?)
+}
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -13,27 +34,95 @@ fn greet(name: &str) -> String {
 }
 
 #[tauri::command]
-fn get_counter() -> i32 {
-    *COUNTER.lock().unwrap()
+fn subscribe_to_chat(on_message: Channel<AppMessageEvent>, state: State<AppState>) {
+    let mut state = state.lock().unwrap();
+
+    // println!(
+    //     "Subscribing to chat messages, initial {} messages",
+    //     state.chat_state.messages.len()
+    // );
+
+    on_message
+        .send(AppMessageEvent::InitialChat {
+            messages: state.chat_state.messages.clone(),
+        })
+        .unwrap();
+    state.channel = Some(on_message);
 }
 
 #[tauri::command]
-fn increment_counter() -> i32 {
-    let mut counter = COUNTER.lock().unwrap();
-    *counter += 1;
-    *counter
+fn add_message(message: ChatCompletionRequestMessage, state: State<AppState>) {
+    let mut state = state.lock().unwrap();
+
+    // dbg!(&message);
+
+    state.chat_state.messages.push(message.clone());
+
+    if let Some(channel) = &state.channel {
+        channel.send(AppMessageEvent::NewChat { message }).unwrap();
+    }
+}
+
+#[tauri::command]
+fn clear_chat(state: State<AppState>) {
+    let mut state = state.lock().unwrap();
+
+    state.chat_state.messages.clear();
+
+    if let Some(channel) = &state.channel {
+        channel.send(AppMessageEvent::ClearChat).unwrap();
+    }
+}
+
+#[tauri::command]
+fn get_config(app: tauri::AppHandle) -> error::Result<AppPreferences> {
+    get_app_config(&app)
+}
+
+#[tauri::command]
+fn save_config(app: tauri::AppHandle, config: AppPreferences) -> error::Result<()> {
+    let store = app.store("app-store.json")?;
+    let value = serde_json::to_value(config)?;
+    store.set("app_preferences", value);
+    store.save()?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(debug_assertions)] // only enable instrumentation in development builds
+    let devtools = tauri_plugin_devtools::init();
+
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(debug_assertions)]
+    {
+        builder = builder.plugin(devtools);
+    }
+
+    builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             greet,
-            get_counter,
-            increment_counter
+            subscribe_to_chat,
+            add_message,
+            clear_chat,
+            get_config,
+            save_config,
         ])
+        .setup(|app| {
+            app.manage(AppState::default());
+
+            // let store = app.store("app-store.json")?;
+            // if !store.has("preferences") {
+            //     let value = serde_json::to_value(AppPreferences::default())?;
+            //     store.set("preferences", value);
+            //     store.save()?;
+            // }
+
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

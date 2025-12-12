@@ -122,10 +122,7 @@ pub(super) unsafe fn try_extract_native_handle_from_item(
     +0x90,Zeroed Member,构造函数中被置零的成员
     +0x98,Handle,这里存储了 HWND 或 HMONITOR (a1[19])
      */
-    let raw_handle = match unsafe { evil_read_isize(source.as_raw() as _, 18) } {
-        Some(h) => h,
-        None => return None,
-    };
+    let raw_handle = unsafe { evil_read_isize(source.as_raw() as _, 18)? };
 
     // let is_window = is_valid_window_handle(raw_handle);
     // let is_monitor = is_valid_monitor_handle(raw_handle);
