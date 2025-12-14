@@ -1,1 +1,34 @@
 @import "tailwindcss";
+@plugin "daisyui" {
+  /* 这里的 black 就是官方的 AMOLED 纯黑主题 */
+  themes: light, dark, black, cupcake, nord;
+};
+
+/* 覆盖 light 主题的 accent 颜色 */
+@plugin "daisyui/theme" {
+  name: "light";
+  default: true;
+  --color-primary: dodgerblue;
+  --color-secondary: teal;
+}
+
+@theme {
+  /* 定义一个新的语义化边框颜色：--color-my-border-200
+    它的逻辑是：直接使用 content (正文色) 的 20% 透明度。
+    
+    优势：
+    1. Light模式：黑色文字的20% -> 深灰线
+    2. Dark模式：白色文字的20% -> 浅灰线
+    3. 永远自动适配，对比度极佳
+  */
+  --color-my-border-200: color-mix(in srgb, var(--color-base-content) 20%, transparent);
+  /* 定义一个新的语义化边框颜色：--color-my-border-300
+    它的逻辑是：直接使用 content (正文色) 的 30% 透明度。
+    
+    优势：
+    1. Light模式：黑色文字的30% -> 中灰线
+    2. Dark模式：白色文字的30% -> 中浅灰线
+    3. 永远自动适配，对比度适中
+  */
+  --color-my-border-300: color-mix(in srgb, var(--color-base-content) 30%, transparent);
+}

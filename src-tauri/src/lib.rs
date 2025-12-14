@@ -75,6 +75,12 @@ fn clear_chat(state: State<AppState>) {
 }
 
 #[tauri::command]
+fn capture_target(app: tauri::AppHandle, state: State<AppState>) {
+    // Placeholder for capture target functionality
+    println!("Capture target invoked");
+}
+
+#[tauri::command]
 fn get_config(app: tauri::AppHandle) -> error::Result<AppPreferences> {
     get_app_config(&app)
 }
@@ -108,6 +114,7 @@ pub fn run() {
             subscribe_to_chat,
             add_message,
             clear_chat,
+            capture_target,
             get_config,
             save_config,
         ])

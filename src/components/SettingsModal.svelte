@@ -119,10 +119,10 @@
 
   {#snippet children()}
     <div class="flex h-[100vh] min-h-0">
-      <div class="w-[200px] border-r border-gray-300 p-5 overflow-hidden">
+      <div class="w-[200px] border-r border-my-border-300 p-5 overflow-hidden">
         <ul class="list-none p-0 m-0">
           {#each categories as category}
-            <li class="mb-[5px]"><button class="w-full p-[10px] cursor-pointer border-none rounded bg-none text-left flex items-center gap-2 {currentCategory === category.key ? 'bg-blue-500 text-white hover:bg-blue-400' : 'hover:bg-gray-100'}" onclick={() => currentCategory = category.key}>
+            <li class="mb-[5px]"><button class="w-full p-[10px] cursor-pointer border-none rounded bg-none text-left flex items-center gap-2 {currentCategory === category.key ? 'bg-primary text-primary-content hover:bg-primary-focus' : 'hover:bg-base-200'}" onclick={() => currentCategory = category.key}>
               {#if category.key === 'models'}
                 <RiBrainAi3Line class="text-lg" />
               {:else if category.key === 'about'}
@@ -137,13 +137,13 @@
         {#if currentCategory === 'models'}
           <div class="flex justify-between items-center pl-3 pr-2 pt-2 pb-2">
             <p class="text-lg font-semibold">共 {config.models.length} 个模型</p>
-            <button onclick={() => { editingIndex = null; newModel = { name: "", model_type: "Main", endpoint: "", api_key: "", system_prompt: "" }; showEditModal = true; }} class="px-3 py-1 bg-green-500 text-white border-none rounded cursor-pointer hover:bg-green-600 flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
+            <button onclick={() => { editingIndex = null; newModel = { name: "", model_type: "Main", endpoint: "", api_key: "", system_prompt: "" }; showEditModal = true; }} class="px-3 py-1 bg-success text-success-content border-none rounded cursor-pointer hover:bg-success-focus flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
           </div>
 
           <div class="flex flex-col gap-2.5">
             {#each config.models as model, index}
-              <div class="ml-2 mr-2 p-3.75 border border-gray-300 rounded">
-                <h3 class="m-0 mb-[10px]">{model.name} <span class="inline-block bg-gray-200 text-gray-800 px-2 py-1 rounded text-sm font-medium">{model.model_type}</span></h3>
+              <div class="ml-2 mr-2 p-3.75 border border-my-border-300 rounded">
+                <h3 class="m-0 mb-[10px]">{model.name} <span class="inline-block bg-base-300 text-base-content px-2 py-1 rounded text-sm font-medium">{model.model_type}</span></h3>
                 <p class="m-[5px_0]">端点: {model.endpoint}</p>
                 <!-- <p class="m-[5px_0]">API密钥: {"*".repeat(model.api_key.length)}</p> -->
                 <p class="m-[5px_0] flex items-center">
@@ -151,15 +151,15 @@
                   <span class="truncate min-w-0 ml-1">{model.system_prompt}</span>
                 </p>
                 <div class="flex justify-end gap-2 mt-2">
-                  <button onclick={() => { editModel(index); showEditModal = true; }} class="px-3 py-1 bg-yellow-400 text-black border-none rounded cursor-pointer hover:bg-yellow-500 flex items-center gap-1"><RiEditLine class="text-lg" /> 编辑</button>
-                  <button onclick={() => deleteModel(index)} class="px-3 py-1 bg-red-500 text-white border-none rounded cursor-pointer hover:bg-red-600 flex items-center gap-1"><RiDeleteBinLine class="text-lg" /> 删除</button>
+                  <button onclick={() => { editModel(index); showEditModal = true; }} class="px-3 py-1 bg-warning text-base-content border-none rounded cursor-pointer hover:bg-warning-focus flex items-center gap-1"><RiEditLine class="text-lg" /> 编辑</button>
+                  <button onclick={() => deleteModel(index)} class="px-3 py-1 bg-error text-error-content border-none rounded cursor-pointer hover:bg-error-focus flex items-center gap-1"><RiDeleteBinLine class="text-lg" /> 删除</button>
                 </div>
               </div>
             {/each}
           </div>
 
-          <div class="flex justify-end gap-[10px] mt-2 p-5 border-t border-gray-300">
-            <button onclick={saveConfig} class="p-[10px_20px] border-none rounded cursor-pointer bg-blue-500 text-white hover:bg-blue-600 flex items-center gap-1"><RiSaveLine class="text-lg" /> 保存</button>
+          <div class="flex justify-end gap-[10px] mt-2 p-5 border-t border-my-border-300">
+            <button onclick={saveConfig} class="p-[10px_20px] border-none rounded cursor-pointer bg-primary text-primary-content hover:bg-primary-focus flex items-center gap-1"><RiSaveLine class="text-lg" /> 保存</button>
           </div>
         {/if}
         {#if currentCategory === 'about'}
@@ -188,9 +188,9 @@
         type="text"
         placeholder="模型名称"
         bind:value={newModel.name}
-        class="p-[10px] border border-gray-200 rounded"
+        class="p-[10px] border border-my-border-200 rounded"
       />
-      <select bind:value={newModel.model_type} class="p-[10px] border border-gray-200 rounded">
+      <select bind:value={newModel.model_type} class="p-[10px] border border-my-border-200 rounded">
         <option value="Main">Main</option>
         <option value="Ground">Ground</option>
       </select>
@@ -198,26 +198,26 @@
         type="text"
         placeholder="端点"
         bind:value={newModel.endpoint}
-        class="p-[10px] border border-gray-200 rounded"
+        class="p-[10px] border border-my-border-200 rounded"
       />
       <input
         type="password"
         placeholder="API密钥"
         bind:value={newModel.api_key}
-        class="p-[10px] border border-gray-200 rounded"
+        class="p-[10px] border border-my-border-200 rounded"
       />
       <textarea
         placeholder="系统提示"
         bind:value={newModel.system_prompt}
-        class="p-[10px] border border-gray-200 rounded min-h-[100px]"
+        class="p-[10px] border border-my-border-200 rounded min-h-[100px]"
       ></textarea>
       <div class="flex justify-end gap-[10px]">
         {#if editingIndex === null}
-          <button onclick={addModel} class="p-[10px] bg-green-500 text-white border-none rounded cursor-pointer hover:bg-green-600 flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
+          <button onclick={addModel} class="p-[10px] bg-success text-success-content border-none rounded cursor-pointer hover:bg-success-focus flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
         {:else}
-          <button onclick={updateModel} class="p-[10px] bg-green-500 text-white border-none rounded cursor-pointer hover:bg-green-600 flex items-center gap-1"><RiEditLine class="text-lg" /> 更新模型</button>
+          <button onclick={updateModel} class="p-[10px] bg-success text-success-content border-none rounded cursor-pointer hover:bg-success-focus flex items-center gap-1"><RiEditLine class="text-lg" /> 更新模型</button>
         {/if}
-        <button onclick={cancelEdit} class="p-[10px] bg-gray-500 text-white border-none rounded cursor-pointer hover:bg-gray-600 flex items-center gap-1"><RiCloseLine class="text-lg" /> 取消</button>
+        <button onclick={cancelEdit} class="p-[10px] bg-neutral text-neutral-content border-none rounded cursor-pointer hover:bg-neutral-focus flex items-center gap-1"><RiCloseLine class="text-lg" /> 取消</button>
       </div>
     </div>
   {/snippet}

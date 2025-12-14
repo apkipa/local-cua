@@ -3,7 +3,7 @@
 ## Frontend
 - **Framework**: Svelte 5
 - **Language**: TypeScript
-- **Styling**: Tailwind CSS
+- **Styling**: Tailwind CSS with DaisyUI
 - **Icons**: Remixicon
 - **Build Tools**: Vite, SvelteKit
 - **Adapter**: @sveltejs/adapter-static
@@ -27,6 +27,7 @@
 - @tailwindcss/vite: ^4.1.18
 - @tauri-apps/cli: ^2
 - autoprefixer: ^10.4.22
+- daisyui: ^5.5.13
 - postcss: ^8.5.6
 - svelte: ^5.0.0
 - svelte-check: ^4.0.0
@@ -65,3 +66,4 @@
 - If user references a new thing that is worth noting (such as a new UI library), remember to update this file.
 - Use `pnpm` instead of `npm`.
 - To use icons, import from `svelte-remixicon`.
+- DaisyUI is available for UI components.
