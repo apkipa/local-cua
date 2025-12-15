@@ -16,7 +16,7 @@ impl Default for ChatState {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum ChatAgentStatus {
     Idle,
     Thinking,
@@ -29,7 +29,7 @@ impl Default for ChatAgentStatus {
     }
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Debug, Serialize, Clone)]
 #[serde(tag = "type")]
 pub enum AppMessageEvent {
     InitialChat {
@@ -39,10 +39,14 @@ pub enum AppMessageEvent {
         message: ChatCompletionRequestMessage,
     },
     ClearChat,
-    ChatAgentStatusUpdate {
-        status: ChatAgentStatus,
-    },
     // ChatMessageDelta {
     //     delta: String,
     // },
+    ChatAgentStatusUpdate {
+        status: ChatAgentStatus,
+    },
+    CaptureTargetStatusChanged {
+        is_active: bool,
+        title: String,
+    }
 }

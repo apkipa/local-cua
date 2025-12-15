@@ -1,8 +1,10 @@
 pub mod win32;
 
-use std::{num::NonZeroIsize, sync::Arc};
+use std::sync::Arc;
 
 use anyhow_serde::Context;
+
+use crate::platform::win32::{Win32MonitorHandle, Win32NativeHandle, Win32WindowHandle};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rect {
@@ -30,48 +32,32 @@ impl Win32CapturePicker {
         Ok(Self { picker })
     }
 
-    pub async fn pick_source(&self) -> crate::error::Result<Arc<dyn Win32CaptureSource>> {
-        let item = self.picker.PickSingleItemAsync()?.await?;
+    pub async fn pick_source(&self) -> crate::error::Result<Option<Arc<dyn Win32CaptureSource>>> {
+        let item = self.picker.PickSingleItemAsync()?.await;
+        // dbg!(&item);
+        let item = match item {
+            Ok(it) => it,
+            Err(e) if e == windows_core::Error::empty() => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         let native_handle = unsafe { win32::try_extract_native_handle_from_item(&item) };
         let native_handle =
             native_handle.context("Failed to extract native handle from capture item")?;
-        Ok(match native_handle {
+        let source: Arc<dyn Win32CaptureSource> = match native_handle {
             Win32NativeHandle::Window(hwnd) => Arc::new(Win32WindowCaptureSource { item, hwnd }),
             Win32NativeHandle::Monitor(hmonitor) => {
                 Arc::new(Win32MonitorCaptureSource { item, hmonitor })
             }
-        })
+        };
+        Ok(Some(source))
     }
 }
 
-pub trait Win32CaptureSource {
+pub trait Win32CaptureSource: Send + Sync {
     fn start_capture(&self) -> crate::error::Result<Win32CaptureSession>;
+    fn display_name(&self) -> String;
     fn bounds(&self) -> Rect;
     fn native_handle(&self) -> Win32NativeHandle;
-}
-
-#[derive(Debug)]
-pub enum Win32NativeHandle {
-    Window(Win32WindowHandle),
-    Monitor(Win32MonitorHandle),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Win32WindowHandle {
-    pub hwnd: NonZeroIsize,
-}
-
-impl Win32WindowHandle {
-    pub fn is_valid(&self) -> bool {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
-        unsafe { IsWindow(Some(HWND(self.hwnd.get() as _))) }.as_bool()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Win32MonitorHandle {
-    pub hmonitor: NonZeroIsize,
 }
 
 #[derive(Debug, Clone)]
@@ -86,9 +72,12 @@ impl Win32CaptureSource for Win32WindowCaptureSource {
         unimplemented!()
     }
 
+    fn display_name(&self) -> String {
+        win32::try_get_window_display_name(self.hwnd.hwnd.get()).unwrap_or_default()
+    }
+
     fn bounds(&self) -> Rect {
-        // Implementation details would go here
-        unimplemented!()
+        win32::try_get_window_rect(self.hwnd.hwnd.get()).unwrap_or_default()
     }
 
     fn native_handle(&self) -> Win32NativeHandle {
@@ -108,9 +97,12 @@ impl Win32CaptureSource for Win32MonitorCaptureSource {
         unimplemented!()
     }
 
+    fn display_name(&self) -> String {
+        win32::try_get_monitor_display_name(self.hmonitor.hmonitor.get()).unwrap_or_default()
+    }
+
     fn bounds(&self) -> Rect {
-        // Implementation details would go here
-        unimplemented!()
+        win32::try_get_monitor_rect(self.hmonitor.hmonitor.get()).unwrap_or_default()
     }
 
     fn native_handle(&self) -> Win32NativeHandle {

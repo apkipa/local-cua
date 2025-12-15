@@ -23,7 +23,7 @@ fn is_valid_monitor_handle(handle: isize) -> bool {
     }
 }
 
-fn try_get_window_display_name(handle: isize) -> Option<String> {
+pub fn try_get_window_display_name(handle: isize) -> Option<String> {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
     unsafe {
         let hwnd = HWND(handle as _);
@@ -40,7 +40,7 @@ fn try_get_window_display_name(handle: isize) -> Option<String> {
     }
 }
 
-fn try_get_monitor_display_name(handle: isize) -> Option<String> {
+pub fn try_get_monitor_display_name(handle: isize) -> Option<String> {
     unsafe {
         let hmonitor = HMONITOR(handle as _);
         let mut info = MONITORINFOEXW::default();
@@ -131,8 +131,12 @@ pub(super) unsafe fn try_extract_native_handle_from_item(
 
     let is_window =
         || try_get_window_display_name(raw_handle).map_or(false, |name| name == display_name);
-    let is_monitor =
-        || try_get_monitor_display_name(raw_handle).map_or(false, |name| name == display_name);
+    let is_monitor = || {
+        try_get_monitor_display_name(raw_handle).map_or(false, |name| {
+            // dbg!((&name, &display_name));
+            name == display_name
+        })
+    };
 
     Some(if is_window() {
         Win32NativeHandle::Window(Win32WindowHandle {

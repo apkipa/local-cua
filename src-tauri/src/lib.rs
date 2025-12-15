@@ -3,14 +3,19 @@ pub mod agent;
 pub mod capture;
 pub mod config;
 pub mod error;
+pub mod platform;
 pub mod types;
+pub mod util;
+pub mod watch;
 
 use crate::{
     config::AppPreferences,
+    platform::win32::{Win32NativeHandle, Win32WindowHandle},
     types::{AppMessageEvent, ChatState},
+    watch::win32::Win32WindowWatcherBuilder,
 };
 use async_openai::types::chat::ChatCompletionRequestMessage;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_store::StoreExt;
 
@@ -18,6 +23,8 @@ use tauri_plugin_store::StoreExt;
 pub struct AppStateInner {
     pub chat_state: ChatState,
     pub channel: Option<Channel<AppMessageEvent>>,
+    pub capture_target: Option<Arc<dyn capture::Win32CaptureSource>>,
+    pub watcher: Option<watch::win32::Win32WindowWatcher>,
 }
 
 pub type AppState = Mutex<AppStateInner>;
@@ -26,6 +33,22 @@ pub fn get_app_config(app: &tauri::AppHandle) -> error::Result<AppPreferences> {
     let store = app.store("app-store.json")?;
     let value = store.get("app_preferences").unwrap_or_default();
     Ok(serde_json::from_value(value)?)
+}
+
+fn trigger_capture_target_update_event(state: &AppStateInner) {
+    if let Some(channel) = &state.channel {
+        let title = state
+            .capture_target
+            .as_ref()
+            .map(|target| target.display_name())
+            .unwrap_or_default();
+        let msg_event = AppMessageEvent::CaptureTargetStatusChanged {
+            is_active: state.capture_target.is_some(),
+            title,
+        };
+        dbg!(&msg_event);
+        channel.send(msg_event).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -48,6 +71,10 @@ fn subscribe_to_chat(on_message: Channel<AppMessageEvent>, state: State<AppState
         })
         .unwrap();
     state.channel = Some(on_message);
+
+    if state.capture_target.is_some() {
+        trigger_capture_target_update_event(&state);
+    }
 }
 
 #[tauri::command]
@@ -75,9 +102,91 @@ fn clear_chat(state: State<AppState>) {
 }
 
 #[tauri::command]
-fn capture_target(app: tauri::AppHandle, state: State<AppState>) {
-    // Placeholder for capture target functionality
-    println!("Capture target invoked");
+async fn select_capture_target(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    // state: State<'_, AppState>,
+) -> error::Result<()> {
+    let hwnd = window.hwnd()?;
+    let hwnd = Win32WindowHandle::try_new(hwnd.0 as _)
+        .ok_or_else(|| error::anyhow!("Invalid window handle"))?;
+
+    let fut = async move {
+        let picker = capture::Win32CapturePicker::from_window(hwnd)?;
+        picker.pick_source().await
+    };
+
+    // let Some(target) = util::run_on_tauri_main(app.clone(), fut).await? else {
+    let Some(target) = fut.await? else {
+        let state = app.state::<AppState>();
+        let mut state = state.lock().unwrap();
+        state.capture_target = None;
+        state.watcher = None;
+        trigger_capture_target_update_event(&state);
+
+        return Ok(());
+    };
+
+    app.clone().run_on_main_thread(move || {
+        let watcher = match target.native_handle() {
+            Win32NativeHandle::Window(hwnd) => {
+                let app = app.clone();
+                let watcher = Win32WindowWatcherBuilder::new()
+                    .hwnd(hwnd)
+                    .watch_title(true)
+                    .watch_destroy(true)
+                    .callback(move |event| {
+                        dbg!(&event);
+
+                        let state = app.state::<AppState>();
+                        let mut state = state.lock().unwrap();
+
+                        let title = state
+                            .capture_target
+                            .as_ref()
+                            .map(|target| target.display_name())
+                            .unwrap_or_default();
+
+                        let msg_event = match event {
+                            watch::win32::Win32WindowWatchEvent::TitleChanged => {
+                                AppMessageEvent::CaptureTargetStatusChanged {
+                                    is_active: true,
+                                    title,
+                                }
+                            }
+                            watch::win32::Win32WindowWatchEvent::Destroyed => {
+                                state.capture_target = None;
+                                state.watcher = None;
+
+                                AppMessageEvent::CaptureTargetStatusChanged {
+                                    is_active: false,
+                                    title,
+                                }
+                            }
+                        };
+
+                        if let Some(channel) = &state.channel {
+                            channel.send(msg_event).unwrap();
+                        }
+                    })
+                    .build()
+                    .unwrap();
+                Some(watcher)
+            }
+            Win32NativeHandle::Monitor(hmonitor) => None,
+        };
+
+        {
+            let state = app.state::<AppState>();
+            let mut state = state.lock().unwrap();
+            state.watcher = watcher;
+            state.capture_target = Some(target.clone());
+
+            trigger_capture_target_update_event(&state);
+        }
+    })?;
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -114,7 +223,7 @@ pub fn run() {
             subscribe_to_chat,
             add_message,
             clear_chat,
-            capture_target,
+            select_capture_target,
             get_config,
             save_config,
         ])

@@ -6,6 +6,48 @@
   import SettingsModal from '../components/SettingsModal.svelte';
   import { themeManager } from '../lib/stores/theme.svelte';
   import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line } from 'svelte-remixicon';
+  import { toast } from 'svelte-sonner';
+
+  /**
+   * 将未知错误转换为 Error 对象
+   * 如果已经是 Error，直接返回；否则尝试 JSON.stringify，如果失败则使用 String()
+   * @param maybeError 可能为错误的未知值
+   * @returns 转换后的 Error 对象
+   */
+  function toError(maybeError: unknown): Error {
+    if (maybeError instanceof Error) return maybeError;
+    
+    try {
+      return new Error(JSON.stringify(maybeError));
+    } catch {
+      // fallback 应对循环引用等极端情况
+      return new Error(String(maybeError));
+    }
+  }
+
+  /**
+   * 执行异步操作并在出错时显示错误提示和日志
+   * 通过传入函数而不是 Promise，确保所有错误（同步和异步）都被捕获
+   * @param action 要执行的异步操作函数
+   * @param errorTitle 错误标题，用于日志和提示
+   * @returns 操作结果或 undefined（出错时）
+   */
+  async function withToast<T>(
+    action: () => Promise<T>, // 改动在这里
+    errorTitle: string
+  ): Promise<T | undefined> {
+    try {
+      // 我们在 try 块内部“延迟”执行这个函数
+      return await action(); 
+    } catch (error) {
+      // 无论是同步错误（代码写错了）还是异步错误（后端挂了）
+      // 这里全都能抓到！
+      const err = toError(error);
+      console.error(errorTitle, err);
+      toast.error(`${errorTitle}: ${err.message}`);
+      return undefined;
+    }
+  }
 
   interface ChatMessage {
     role: "user" | "assistant" | "system";
@@ -18,11 +60,13 @@
   let showSettings = $state(false);
   let isClearConfirming = $state(false);
   let textareaRef = $state<HTMLTextAreaElement>();
+  let captureActive = $state(false);
+  let captureTitle = $state("");
 
   async function setupChannel() {
     const chatChannel = new Channel<any>();
     chatChannel.onmessage = (data) => {
-      // console.log("Received message:", data);
+      console.log("Received message:", data);
 
       if (data.type === "InitialChat") {
         messages = data.messages;
@@ -30,18 +74,23 @@
         messages.push(data.message);
       } else if (data.type === "ClearChat") {
         messages = [];
+      } else if (data.type === "CaptureTargetStatusChanged") {
+        captureActive = data.is_active;
+        captureTitle = data.title;
       }
     };
-    await invoke("subscribe_to_chat", { onMessage: chatChannel });
+    await withToast(() => invoke("subscribe_to_chat", { onMessage: chatChannel }), "Failed to subscribe to chat");
   }
 
   async function sendMessage() {
     if (inputMessage.trim()) {
       const message = { role: "user", content: inputMessage };
-      await invoke("add_message", { message });
-      inputMessage = "";
-      if (textareaRef) {
-        textareaRef.style.height = 'auto';
+      const result = await withToast(() => invoke("add_message", { message }), "Failed to send message");
+      if (result !== undefined) {
+        inputMessage = "";
+        if (textareaRef) {
+          textareaRef.style.height = 'auto';
+        }
       }
     }
   }
@@ -51,12 +100,12 @@
       isClearConfirming = true;
       return;
     }
-    await invoke("clear_chat");
+    await withToast(() => invoke("clear_chat"), "Failed to clear chat");
     isClearConfirming = false;
   }
 
-  async function captureTarget() {
-    await invoke("capture_target");
+  async function selectCaptureTarget() {
+    await withToast(() => invoke("select_capture_target"), "Failed to select capture target");
   }
 
   function openSettings() {
@@ -83,7 +132,7 @@
       <h1 class="text-lg font-semibold text-base-content">{chatTitle}</h1>
     </div>
     <div class="flex">
-      <button onclick={captureTarget} class="flex items-center justify-center gap-2 p-[8px_16px] border border-transparent rounded-lg bg-base-200 cursor-pointer transition-colors duration-250 shadow-[0_2px_2px_rgba(0,0,0,0.2)] ml-[10px] hover:border-primary">
+      <button onclick={selectCaptureTarget} class="flex items-center justify-center gap-2 p-[8px_16px] border border-transparent rounded-lg {captureActive ? 'bg-green-500 text-white' : 'bg-base-200'} cursor-pointer transition-colors duration-250 shadow-[0_2px_2px_rgba(0,0,0,0.2)] ml-[10px] hover:border-primary" title={captureActive ? captureTitle : ""}>
         <RiScreenshot2Line size="18" />
         捕获目标
       </button>
