@@ -23,11 +23,11 @@ finished(content='xxx') # Use escape characters \\', \\", and \\n in content par
 
 
 ## Note
-- Use {language} in `Thought` part.
+- Use {{language}} in `Thought` part.
 - Write a small plan and finally summarize your next action (with its target element) in one sentence in `Thought` part.
 
 ## User Instruction
-{instruction}
+{{instruction}}
 "#;
 
 pub const MOBILE_USE_DOUBAO: &str = r#"You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task. 
@@ -50,11 +50,11 @@ finished(content='xxx') # Use escape characters \\', \\", and \\n in content par
 
 
 ## Note
-- Use {language} in `Thought` part.
+- Use {{language}} in `Thought` part.
 - Write a small plan and finally summarize your next action (with its target element) in one sentence in `Thought` part.
 
 ## User Instruction
-{instruction}
+{{instruction}}
 "#;
 
 pub const GROUNDING_DOUBAO: &str = r#"You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task. 
@@ -68,4 +68,4 @@ Action: ...
 click(point='<point>x1 y1</point>'')
 
 ## User Instruction
-{instruction}"#;
+{{instruction}}"#;

@@ -11,7 +11,7 @@ pub mod watch;
 use crate::{
     config::AppPreferences,
     platform::win32::{Win32NativeHandle, Win32WindowHandle},
-    types::{AppMessageEvent, ChatState},
+    types::{AppMessageEvent, ChatState, NewChatMode},
     watch::win32::Win32WindowWatcherBuilder,
 };
 use async_openai::types::chat::ChatCompletionRequestMessage;
@@ -86,7 +86,12 @@ fn add_message(message: ChatCompletionRequestMessage, state: State<AppState>) {
     state.chat_state.messages.push(message.clone());
 
     if let Some(channel) = &state.channel {
-        channel.send(AppMessageEvent::NewChat { message }).unwrap();
+        channel
+            .send(AppMessageEvent::NewChat {
+                mode: NewChatMode::New,
+                message,
+            })
+            .unwrap();
     }
 }
 

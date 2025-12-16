@@ -1,6 +1,3 @@
-// Copyright (c) 2025 Bytedance Ltd. and/or its affiliates
-// SPDX-License-Identifier: Apache-2.0
-
 #[derive(Debug, Clone)]
 pub struct Point {
     pub x: i32,

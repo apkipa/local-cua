@@ -29,6 +29,12 @@ impl Default for ChatAgentStatus {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub enum NewChatMode {
+    New,
+    Delta,
+}
+
 #[derive(Debug, Serialize, Clone)]
 #[serde(tag = "type")]
 pub enum AppMessageEvent {
@@ -36,6 +42,7 @@ pub enum AppMessageEvent {
         messages: Vec<ChatCompletionRequestMessage>,
     },
     NewChat {
+        mode: NewChatMode,
         message: ChatCompletionRequestMessage,
     },
     ClearChat,
@@ -48,5 +55,5 @@ pub enum AppMessageEvent {
     CaptureTargetStatusChanged {
         is_active: bool,
         title: String,
-    }
+    },
 }

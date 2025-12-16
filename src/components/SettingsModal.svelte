@@ -1,10 +1,16 @@
 <script lang="ts">
   import Modal from './Modal.svelte';
   import { invoke } from "@tauri-apps/api/core";
-  import { RiBrainAi3Line, RiInformationLine, RiEditLine, RiDeleteBinLine, RiAddLine, RiSaveLine, RiCloseLine } from 'svelte-remixicon';
+  import { RiBrainAi3Line, RiInformationLine, RiEditLine, RiDeleteBinLine, RiAddLine, RiSaveLine, RiCloseLine, RiArrowUpLine, RiArrowDownLine, RiFileCopyLine, RiAlertLine } from 'svelte-remixicon';
   import { toast } from 'svelte-sonner';
+  import { flip } from 'svelte/animate';
+  import { slide } from 'svelte/transition';
+  import { quintOut } from 'svelte/easing';
+  import { tick } from 'svelte';
+  import { tooltip } from '../lib/actions/tooltip';
 
   interface ModelConfig {
+    _ui_id?: string; // 新增：前端专用的唯一标识符
     name: string;
     model_type: "Main" | "Ground";
     endpoint: string;
@@ -20,13 +26,15 @@
   let { showModal = $bindable() } = $props();
 
   let config: AppPreferences = $state({ version: 1, models: [] });
+  let hasChanges = $state(false);
+  let isLoaded = $state(false); // 控制初始动画
   let editingIndex: number | null = $state(null);
   let newModel: ModelConfig = $state({
     name: "",
     model_type: "Main",
     endpoint: "",
     api_key: "",
-    system_prompt: "",
+    system_prompt: "{{instruction}}",
   });
   let categories = $state([
     { key: 'models', label: '模型' },
@@ -37,7 +45,16 @@
 
   async function loadConfig() {
     try {
-      config = await invoke("get_config");
+      let rawConfig: AppPreferences = await invoke("get_config");
+      // 为每个模型补充唯一 ID，用于动画追踪
+      rawConfig.models = rawConfig.models.map(m => ({ ...m, _ui_id: crypto.randomUUID() }));
+      config = rawConfig;
+
+      hasChanges = false;
+
+      // 等待 DOM 更新后再启用动画
+      await tick();
+      isLoaded = true;
     } catch (error) {
       console.error("Failed to load config:", error);
     }
@@ -47,6 +64,7 @@
     try {
       await invoke("save_config", { config });
       toast.success("配置已保存");
+      hasChanges = false;
       showModal = false;
     } catch (error) {
       console.error("Failed to save config:", error);
@@ -56,7 +74,10 @@
 
   function addModel() {
     if (newModel.name.trim()) {
-      config.models.push({ ...newModel });
+      config.models.push({ 
+        ...newModel, 
+        _ui_id: crypto.randomUUID() // 生成 ID
+      });
       newModel = {
         name: "",
         model_type: "Main",
@@ -65,6 +86,9 @@
         system_prompt: "",
       };
       showEditModal = false;
+      hasChanges = true;
+    } else {
+      toast.error("模型名称不能为空");
     }
   }
 
@@ -85,12 +109,44 @@
         system_prompt: "",
       };
       showEditModal = false;
+      hasChanges = true;
+    } else {
+      toast.error("模型名称不能为空");
     }
   }
 
   function deleteModel(index: number) {
     config.models.splice(index, 1);
     config.models = [...config.models];
+    hasChanges = true;
+  }
+
+  function copyModel(index: number) {
+    const originalModel = config.models[index];
+    const copiedModel: ModelConfig = {
+      ...originalModel,
+      name: `${originalModel.name} (copy)`,
+      _ui_id: crypto.randomUUID()
+    };
+    config.models.splice(index + 1, 0, copiedModel);
+    config.models = [...config.models];
+    hasChanges = true;
+  }
+
+  function moveUp(index: number) {
+    if (index > 0) {
+      [config.models[index], config.models[index - 1]] = [config.models[index - 1], config.models[index]];
+      config.models = [...config.models];
+      hasChanges = true;
+    }
+  }
+
+  function moveDown(index: number) {
+    if (index < config.models.length - 1) {
+      [config.models[index], config.models[index + 1]] = [config.models[index + 1], config.models[index]];
+      config.models = [...config.models];
+      hasChanges = true;
+    }
   }
 
   function cancelEdit() {
@@ -100,14 +156,29 @@
       model_type: "Main",
       endpoint: "",
       api_key: "",
-      system_prompt: "",
+      system_prompt: "{{instruction}}",
     };
     showEditModal = false;
+  }
+
+  function openAddModelModal() {
+    editingIndex = null;
+    newModel = {
+      name: "",
+      model_type: "Main",
+      endpoint: "",
+      api_key: "",
+      system_prompt: "{{instruction}}",
+    };
+    showEditModal = true;
   }
 
   $effect(() => {
     if (showModal) {
       loadConfig();
+    } else {
+      isLoaded = false;
+      config.models = [];
     }
   });
 </script>
@@ -137,12 +208,17 @@
         {#if currentCategory === 'models'}
           <div class="flex justify-between items-center pl-3 pr-2 pt-2 pb-2">
             <p class="text-lg font-semibold">共 {config.models.length} 个模型</p>
-            <button onclick={() => { editingIndex = null; newModel = { name: "", model_type: "Main", endpoint: "", api_key: "", system_prompt: "" }; showEditModal = true; }} class="px-3 py-1 bg-success text-success-content border-none rounded cursor-pointer hover:bg-success-focus flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
+            <button onclick={openAddModelModal} class="px-3 py-1 bg-success text-success-content border-none rounded cursor-pointer hover:bg-success-focus flex items-center gap-1"><RiAddLine class="text-lg" /> 添加模型</button>
           </div>
 
           <div class="flex flex-col gap-2.5">
-            {#each config.models as model, index}
-              <div class="ml-2 mr-2 p-3.75 border border-my-border-300 rounded">
+            {#each config.models as model, index (model._ui_id)}
+              <div 
+                animate:flip={{ duration: 300, easing: quintOut }}
+                in:slide={{ duration: isLoaded ? 200 : 0, axis: 'y' }}
+                out:slide={{ duration: 200, axis: 'y' }}
+                class="ml-2 mr-2 p-3.75 border border-my-border-300 rounded bg-base-100"
+              >
                 <h3 class="m-0 mb-[10px]">{model.name} <span class="inline-block bg-base-300 text-base-content px-2 py-1 rounded text-sm font-medium">{model.model_type}</span></h3>
                 <p class="m-[5px_0]">端点: {model.endpoint}</p>
                 <!-- <p class="m-[5px_0]">API密钥: {"*".repeat(model.api_key.length)}</p> -->
@@ -151,6 +227,9 @@
                   <span class="truncate min-w-0 ml-1">{model.system_prompt}</span>
                 </p>
                 <div class="flex justify-end gap-2 mt-2">
+                  <button onclick={() => moveUp(index)} disabled={index === 0} class="px-3 py-1 bg-info text-info-content border-none rounded cursor-pointer hover:bg-info-focus disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"><RiArrowUpLine class="text-lg" /> 上移</button>
+                  <button onclick={() => moveDown(index)} disabled={index === config.models.length - 1} class="px-3 py-1 bg-info text-info-content border-none rounded cursor-pointer hover:bg-info-focus disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"><RiArrowDownLine class="text-lg" /> 下移</button>
+                  <button onclick={() => copyModel(index)} class="px-3 py-1 bg-secondary text-secondary-content border-none rounded cursor-pointer hover:bg-secondary-focus flex items-center gap-1"><RiFileCopyLine class="text-lg" /> 复制</button>
                   <button onclick={() => { editModel(index); showEditModal = true; }} class="px-3 py-1 bg-warning text-base-content border-none rounded cursor-pointer hover:bg-warning-focus flex items-center gap-1"><RiEditLine class="text-lg" /> 编辑</button>
                   <button onclick={() => deleteModel(index)} class="px-3 py-1 bg-error text-error-content border-none rounded cursor-pointer hover:bg-error-focus flex items-center gap-1"><RiDeleteBinLine class="text-lg" /> 删除</button>
                 </div>
@@ -159,7 +238,7 @@
           </div>
 
           <div class="flex justify-end gap-[10px] mt-2 p-5 border-t border-my-border-300">
-            <button onclick={saveConfig} class="p-[10px_20px] border-none rounded cursor-pointer bg-primary text-primary-content hover:bg-primary-focus flex items-center gap-1"><RiSaveLine class="text-lg" /> 保存</button>
+            <button onclick={saveConfig} disabled={!hasChanges} class="p-[10px_20px] border-none rounded cursor-pointer bg-primary text-primary-content hover:bg-primary-focus disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"><RiSaveLine class="text-lg" /> 保存</button>
           </div>
         {/if}
         {#if currentCategory === 'about'}
@@ -183,31 +262,66 @@
   {/snippet}
 
   {#snippet children()}
-    <div class="flex flex-col gap-[10px] p-5">
-      <input
-        type="text"
-        placeholder="模型名称"
-        bind:value={newModel.name}
-        class="p-[10px] border border-my-border-200 rounded"
-      />
-      <select bind:value={newModel.model_type} class="p-[10px] border border-my-border-200 rounded">
-        <option value="Main">Main</option>
-        <option value="Ground">Ground</option>
-      </select>
-      <input
-        type="text"
-        placeholder="端点"
-        bind:value={newModel.endpoint}
-        class="p-[10px] border border-my-border-200 rounded"
-      />
-      <input
-        type="password"
-        placeholder="API密钥"
-        bind:value={newModel.api_key}
-        class="p-[10px] border border-my-border-200 rounded"
-      />
+    <div class="flex flex-col gap-[10px] p-5 overflow-y-auto">
+      <div class="grid grid-cols-[max-content_1fr] gap-[10px] items-center">
+        <label for="model-name">模型名称</label>
+        <input
+          id="model-name"
+          type="text"
+          bind:value={newModel.name}
+          class="p-[10px] border border-my-border-200 rounded"
+        />
+        <label for="model-type">模型类型</label>
+        <select id="model-type" bind:value={newModel.model_type} class="p-[10px] border border-my-border-200 rounded">
+          <option value="Main">Main</option>
+          <option value="Ground">Ground</option>
+        </select>
+        <label for="endpoint">端点</label>
+        <input
+          id="endpoint"
+          type="text"
+          bind:value={newModel.endpoint}
+          class="p-[10px] border border-my-border-200 rounded"
+        />
+        <label for="api-key">API 密钥</label>
+        <input
+          id="api-key"
+          type="password"
+          bind:value={newModel.api_key}
+          class="p-[10px] border border-my-border-200 rounded"
+        />
+      </div>
+      <div class="flex items-center gap-1">
+        <label for="system-prompt">系统提示</label>
+        <button 
+          class="btn btn-ghost btn-sm btn-circle" 
+          use:tooltip={{
+            content: `Available variables for substitution:
+{{language}} - Current language
+{{instruction}} - User instruction`,
+            placement: 'top-start',
+            interactive: true,
+            delay: 200
+          }}
+        >
+          <RiInformationLine class="text-lg" />
+        </button>
+        {#if !newModel.system_prompt.includes("{{instruction}}")}
+          <button 
+            class="btn btn-ghost btn-sm btn-circle" 
+            use:tooltip={{
+              content: "系统提示词必须包含 {{instruction}} 变量",
+              placement: 'top-start',
+              interactive: false,
+              delay: 200
+            }}
+          >
+            <RiAlertLine class="text-warning text-lg" />
+          </button>
+        {/if}
+      </div>
       <textarea
-        placeholder="系统提示"
+        id="system-prompt"
         bind:value={newModel.system_prompt}
         class="p-[10px] border border-my-border-200 rounded min-h-[100px]"
       ></textarea>
