@@ -29,7 +29,7 @@ arboard = "3.6.1"
 regex = "1.12.2"
 thiserror = "2.0.17"
 anyhow = "1.0.100"
-windows = { version = "0.62.2", features = ["Graphics_Capture", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Graphics_Capture", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_System", "Win32_Graphics_Dxgi", "Win32_System_Com", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11"] }
 windows-core = "0.62.2"
 microseh = "1.1.2"
 tauri-plugin-store = "2"
@@ -38,6 +38,16 @@ anyhow_serde = "1.0.101"
 tauri-plugin-devtools = "2.0.1"
 derive-where = "1.6.0"
 educe = "0.6.0"
-tokio = "1.48.0"
+tokio = { version = "1.48.0", features = ["full"] }
 minijinja = "2.14.0"
-
+scopeguard = "1.2.0"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+image = "0.25.9"
+genai = "0.4.4"
+futures = "0.3.31"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.13.1", features = ["stream"] }
+dynosaur = "0.3.0"
+serde_with = "3.16.1"
+bytes = "1.11.0"
+itertools = "0.14.0"

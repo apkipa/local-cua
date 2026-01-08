@@ -67,3 +67,4 @@
 - Use `pnpm` instead of `npm`.
 - To use icons, import from `svelte-remixicon`.
 - DaisyUI is available for UI components.
+- Always do check only (such as `cargo check`, `pnpm svelte-check`), do not build.

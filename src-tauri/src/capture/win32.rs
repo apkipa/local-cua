@@ -150,3 +150,48 @@ pub(super) unsafe fn try_extract_native_handle_from_item(
         return None;
     })
 }
+
+pub fn create_default_d3d11_device()
+-> windows_core::Result<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+    };
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    let mut device = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&[D3D_FEATURE_LEVEL_11_0]),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+    }
+    Ok(device.unwrap())
+}
+
+/// 将 Win32 ID3D11Device 转换为 WinRT IDirect3DDevice
+pub fn create_winrt_device_from_d3d11(
+    d3d11_device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+) -> windows_core::Result<windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> {
+    use windows::{
+        Graphics::DirectX::Direct3D11::IDirect3DDevice, Win32::Graphics::Dxgi::IDXGIDevice,
+        Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice,
+    };
+
+    // 1. 获取 IDXGIDevice 接口
+    // Win32 D3D11 设备实现了 IDXGIDevice，我们需要先转型
+    let dxgi_device: IDXGIDevice = d3d11_device.cast()?;
+    // 2. 调用互操作函数
+    // 该函数接受 IDXGIDevice 并返回 IInspectable
+    let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)? };
+    // 3. 将 IInspectable 转换为目标 WinRT 接口
+    let winrt_device: IDirect3DDevice = inspectable.cast()?;
+    Ok(winrt_device)
+}

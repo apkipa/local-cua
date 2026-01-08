@@ -1,6 +1,6 @@
 <script lang="ts">
 	import RiCloseLine from 'svelte-remixicon/RiCloseLine.svelte';
-	import { focusTrap } from '../lib/actions/focusTrap';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	let { showModal = $bindable(), header, children } = $props();
 
 	let activeAnimation = $state('');
@@ -24,7 +24,7 @@
 	onclick={(e) => { if (e.target === e.currentTarget) { activeAnimation = 'bounce'; } }}
 	onanimationend={() => activeAnimation = ''}
 >
-	<div class="modal-content w-[90%] max-h-[80vh] border-none rounded-lg p-0 shadow-lg bg-base-100 flex flex-col m-auto {activeAnimation}" role="dialog" tabindex="-1" use:focusTrap onkeydown={(e) => { if (e.key === 'Escape') { showModal = false; } }}>
+	<div class="modal-content w-[90%] max-h-[80vh] border-none rounded-lg p-0 shadow-lg bg-base-100 flex flex-col m-auto {activeAnimation}" role="dialog" tabindex="-1" use:focusTrap onkeydown={(e) => { if (e.key === 'Escape') { showModal = false; e.stopPropagation(); } }}>
 		<div class="modal-header px-5 py-0 pr-4 border-b border-my-border-300 font-bold text-base flex justify-between items-center shrink-0">
 			<span>{@render header?.()}</span>
 			<button class="btn-close text-xl cursor-pointer flex items-center justify-center bg-none border-none" onclick={() => showModal = false} aria-label="关闭"><RiCloseLine /></button>

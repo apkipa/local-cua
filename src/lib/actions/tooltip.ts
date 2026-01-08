@@ -92,6 +92,8 @@ export const tooltip: Action<HTMLElement, string | TooltipOptions> = (node, para
 
   // Shows the tooltip
   function show() {
+    if (!text) return; // Don't show if no content
+
     if (hideTimer) clearTimeout(hideTimer);
 
     // If removal is pending, cancel it and restore visibility

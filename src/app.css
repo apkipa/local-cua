@@ -12,6 +12,14 @@
   --color-secondary: teal;
 }
 
+/* 修复 black 主题默认去除圆角的问题 */
+@plugin "daisyui/theme" {
+  name: "black";
+  --radius-selector: 0.5rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+}
+
 @theme {
   /* 定义一个新的语义化边框颜色：--color-my-border-200
     它的逻辑是：直接使用 content (正文色) 的 20% 透明度。

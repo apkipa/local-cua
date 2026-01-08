@@ -1,10 +1,15 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPreferences {
     pub version: i32,
     pub models: Vec<ModelConfig>,
+    pub agents: Vec<AgentConfig>,
+    pub active_agent: Uuid,
+    pub language: String,
+    pub proxy: Option<String>,
 }
 
 impl Default for AppPreferences {
@@ -12,6 +17,10 @@ impl Default for AppPreferences {
         Self {
             version: 1,
             models: Vec::new(),
+            agents: Vec::new(),
+            active_agent: Uuid::nil(),
+            language: "zh-CN".to_string(),
+            proxy: None,
         }
     }
 }
@@ -24,9 +33,30 @@ pub enum ModelType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
+    pub id: Uuid,
+    pub model_id: String,
     pub name: String,
     pub model_type: ModelType,
     pub endpoint: String,
     pub api_key: String,
     pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub exec_mode: AgentExecuteMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AgentExecuteMode {
+    Solo {
+        main_model: Uuid,
+    },
+    Dual {
+        main_model: Uuid,
+        ground_model: Uuid,
+    },
 }

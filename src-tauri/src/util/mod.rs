@@ -1,3 +1,5 @@
+use serde::{Serialize, Serializer};
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -98,5 +100,27 @@ where
                 // 等到底层任务 ready 了，它会调用 wake()，从而再次触发这个函数。
             }
         }
+    }
+}
+
+/// A serializer wrapper around an iterator.
+pub struct SerIter<I>(RefCell<I>);
+
+impl<I> SerIter<I> {
+    pub fn new(iter: I) -> Self {
+        Self(RefCell::new(iter))
+    }
+}
+
+impl<I, T> Serialize for SerIter<I>
+where
+    I: Iterator<Item = T>,
+    T: Serialize,
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.collect_seq(self.0.borrow_mut().by_ref())
     }
 }
