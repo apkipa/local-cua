@@ -1,6 +1,23 @@
 use serde::{Deserialize, Serialize};
+use serde_with::serde_as;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    Off,
+    Manual,
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub mode: ProxyMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPreferences {
@@ -9,7 +26,8 @@ pub struct AppPreferences {
     pub agents: Vec<AgentConfig>,
     pub active_agent: Uuid,
     pub language: String,
-    pub proxy: Option<String>,
+    #[serde_as(as = "serde_with::DefaultOnError")]
+    pub proxy: Option<ProxyConfig>,
 }
 
 impl Default for AppPreferences {
@@ -20,7 +38,10 @@ impl Default for AppPreferences {
             agents: Vec::new(),
             active_agent: Uuid::nil(),
             language: "zh-CN".to_string(),
-            proxy: None,
+            proxy: Some(ProxyConfig {
+                mode: ProxyMode::Off,
+                address: None,
+            }),
         }
     }
 }

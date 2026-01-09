@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::pin::Pin;
 
-pub(crate) mod eventsource;
+pub mod error;
 pub mod openai;
 
 /// How (and whether) to include assistant reasoning from previous turns when sending a request to a provider.
@@ -56,6 +56,7 @@ impl Default for LlmClientCapabilities {
 
 /// The role of a message in the conversation.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LlmRole {
     /// System instructions and context.
     System,
@@ -120,7 +121,12 @@ pub struct LlmChatMessage {
     /// The visible/user-facing content.
     pub content: LlmChatMessageContent,
     /// Optional "reasoning" content, if provided/required by a model.
+    #[serde(default)]
     pub reasoning_content: LlmChatMessageContent,
+    /// Optional reasoning signature (e.g. encrypted Gemini thoughts)
+    /// for tracking round-tripped reasoning.
+    #[serde(default)]
+    pub reasoning_signature: Option<String>,
 }
 
 impl LlmChatMessage {
@@ -130,6 +136,7 @@ impl LlmChatMessage {
             role,
             content,
             reasoning_content: Default::default(),
+            reasoning_signature: None,
         }
     }
 
@@ -239,6 +246,7 @@ impl LlmChatMessageContent {
 
 /// A single content part inside a message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum LlmChatMessageContentPart {
     /// Plain text.
     Text(String),
@@ -428,6 +436,9 @@ pub struct LlmChatMessageToolResponseContentPart {
 pub struct LlmChatResponse {
     /// The assistant message produced by the model.
     pub message: LlmChatMessage,
+    /// Token usage (provider-specific; may be missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<LlmTokenUsage>,
 }
 
 /// Streaming delta response.
@@ -621,7 +632,7 @@ impl LlmClient {
     {
         let request: LlmRequest<'a> = request.into();
         let segments = request.segments();
-        let msg = match self.config.provider {
+        let resp = match self.config.provider {
             LlmProviderKind::OpenAI => {
                 openai::do_chat_completion_request(
                     &self.client,
@@ -636,11 +647,10 @@ impl LlmClient {
             }
             // TODO: Implement Responses API request/response mapping and Gemini support.
             LlmProviderKind::OpenAIResponses | LlmProviderKind::Gemini => {
-                crate::error::bail!("LLM provider not implemented: {:?}", self.config.provider)
+                crate::bail!("LLM provider not implemented: {:?}", self.config.provider)
             }
         };
-
-        Ok(LlmChatResponse { message: msg })
+        Ok(resp)
     }
 
     pub async fn do_stream_chat<'a, R>(
@@ -670,7 +680,7 @@ impl LlmClient {
             }
             // TODO: Implement Responses API request/response mapping and Gemini support.
             LlmProviderKind::OpenAIResponses | LlmProviderKind::Gemini => {
-                crate::error::bail!("LLM provider not implemented: {:?}", self.config.provider)
+                crate::bail!("LLM provider not implemented: {:?}", self.config.provider)
             }
         }
     }

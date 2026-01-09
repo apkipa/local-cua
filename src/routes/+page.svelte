@@ -9,7 +9,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine } from 'svelte-remixicon';
   import { toast } from 'svelte-sonner';
-  import type { ChatAgentStatus, ChatMessage, ChatMessagePart, ChatMessageAssistantPart, TextContent, AppMessageEvent } from '$lib/types';
+  import type { ChatAgentStatus, ChatMessage, LlmChatMessageContent, LlmChatMessageContentPart, AppMessageEvent } from '$lib/types';
   import { tooltip } from '$lib/actions/tooltip';
   import { stickyScroll } from '$lib/actions/stickyScroll';
 
@@ -67,114 +67,74 @@
 
   let activeAgentName = $derived(settingsStore.config.active_agent ? settingsStore.config.agents.find(a => a.id === settingsStore.config.active_agent)?.name : null);
 
-  let expandedReasoning = $state(new SvelteSet<string>()); // 记录展开的思考过程消息
-  let pendingAutoFoldAssistantMessages = $state<Set<string>>(new Set()); // 等待自动折叠的助手消息
+  let expandedReasoning = $state(new SvelteSet<number>()); // 记录展开的思考过程消息
+  let pendingAutoFoldAssistantMessages = $state<Set<number>>(new Set()); // 等待自动折叠的助手消息
 
-  function toggleReasoning(key: string) {
-    pendingAutoFoldAssistantMessages.delete(key); // 从待折叠列表中移除
-    if (expandedReasoning.has(key)) {
-      expandedReasoning.delete(key);
+  function toggleReasoning(messageIndex: number) {
+    pendingAutoFoldAssistantMessages.delete(messageIndex); // 从待折叠列表中移除
+    if (expandedReasoning.has(messageIndex)) {
+      expandedReasoning.delete(messageIndex);
     } else {
-      expandedReasoning.add(key);
+      expandedReasoning.add(messageIndex);
     }
   }
 
+  function applyDelta(content: LlmChatMessageContent, delta: LlmChatMessageContentPart) {
+    if (delta.type === "text") {
+      if (!delta.data) return;
+      const last = content.parts.length > 0 ? content.parts[content.parts.length - 1] : null;
+      if (last && last.type === "text") {
+        last.data += delta.data;
+      } else {
+        content.parts.push({ type: "text", data: delta.data });
+      }
+      return;
+    }
+
+    content.parts.push(delta);
+  }
+
   async function setupChannel() {
-    const chatChannel = new Channel<any>();
-    chatChannel.onmessage = (data) => {
+    const chatChannel = new Channel<AppMessageEvent>();
+    chatChannel.onmessage = (data: AppMessageEvent) => {
       console.log("Received message:", data);
 
       if (data.type === "InitialChat") {
         messages = data.messages;
       } else if (data.type === "NewChat") {
-        if (data.mode === "Delta") {
-          // Append delta to the last assistant message
-          if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
-            const lastMessage = messages[messages.length - 1];
-            if ("parts" in lastMessage && "parts" in data.message) {
-              // Backend sends one part per delta, append its content to the last part if same reasoning state, otherwise add new part
-              const newPart = data.message.parts[0];
-              const deltaText = getMessageText(newPart.content);
-
-              if (lastMessage.parts.length > 0) {
-                const lastPart = lastMessage.parts[lastMessage.parts.length - 1];
-                // If the last part has the same reasoning state, append to it
-                if (lastPart.is_reasoning === newPart.is_reasoning) {
-                  if (lastPart.content.length > 0) {
-                    const lastContentPart = lastPart.content[lastPart.content.length - 1];
-                    if (lastContentPart.type === "text") {
-                      lastContentPart.text += deltaText;
-                    } else {
-                      lastPart.content.push({ type: "text", text: deltaText });
-                    }
-                  } else {
-                    lastPart.content.push({ type: "text", text: deltaText });
-                  }
-                } else {
-                  // Different reasoning state, add new part
-                  lastMessage.parts.push({
-                    content: [{ type: "text", text: deltaText }],
-                    is_reasoning: newPart.is_reasoning
-                  });
-                  
-                  // 如果新添加的是 reasoning 部分，将其加入集合
-                  if (newPart.is_reasoning) {
-                    const messageIndex = messages.length - 1;
-                    const partIndex = lastMessage.parts.length - 1;
-                    const key = `${messageIndex}-${partIndex}`;
-                    pendingAutoFoldAssistantMessages.add(key);
-                    
-                    // 由于这是最新的助手消息，设置其 reasoning 为展开状态
-                    expandedReasoning.add(key);
-                  }
-                }
-              } else {
-                // No parts yet, add the first one
-                lastMessage.parts.push({
-                  content: [{ type: "text", text: deltaText }],
-                  is_reasoning: newPart.is_reasoning
-                });
-                
-                // 如果第一个部分是 reasoning，将其加入集合
-                if (newPart.is_reasoning) {
-                  const messageIndex = messages.length - 1;
-                  const partIndex = 0;
-                  const key = `${messageIndex}-${partIndex}`;
-                  pendingAutoFoldAssistantMessages.add(key);
-                  
-                  // 由于这是最新的助手消息，设置其 reasoning 为展开状态
-                  expandedReasoning.add(key);
-                }
-              }
-            }
-            // Trigger reactivity
-            messages = [...messages];
-          }
-        } else {
-          // Mode is "New" - add complete message
-          messages.push(data.message);
-          
-          // 如果是新的助手消息，将其加入待自动折叠列表，并设置最新消息为展开状态
-          if (data.message.role === 'assistant') {
-            const messageIndex = messages.length - 1;
-            const isLastAssistantMessage = messageIndex === messages.length - 1 || (messageIndex === messages.length - 2 && messages[messages.length - 1].role === 'user');
-            
-            data.message.parts.forEach((part: ChatMessageAssistantPart, partIndex: number) => {
-              if (part.is_reasoning) {
-                const key = `${messageIndex}-${partIndex}`;
-                pendingAutoFoldAssistantMessages.add(key);
-                
-                // 如果是最新助手消息，设置其 reasoning 为展开状态
-                if (isLastAssistantMessage) {
-                  expandedReasoning.add(key);
-                }
-              }
-            });
-            
-          }
+        messages.push(data.message);
+        if (data.message.role === "assistant" && data.message.reasoning_content.parts.length > 0) {
+          const idx = messages.length - 1;
+          pendingAutoFoldAssistantMessages.add(idx);
+          expandedReasoning.add(idx);
         }
+      } else if (data.type === "ChatMessageDelta") {
+        const delta = data.delta;
+
+        if (messages.length === 0 || messages[messages.length - 1].role !== "assistant") {
+          messages.push({
+            role: "assistant",
+            content: { parts: [] },
+            reasoning_content: { parts: [] }
+          });
+        }
+
+        const idx = messages.length - 1;
+        const lastMessage = messages[idx];
+        const dst = delta.is_reasoning ? lastMessage.reasoning_content : lastMessage.content;
+        applyDelta(dst, delta.delta);
+
+        if (delta.is_reasoning) {
+          pendingAutoFoldAssistantMessages.add(idx);
+          expandedReasoning.add(idx);
+        }
+
+        // Trigger reactivity
+        messages = [...messages];
       } else if (data.type === "ClearChat") {
         messages = [];
+        expandedReasoning = new SvelteSet<number>();
+        pendingAutoFoldAssistantMessages = new Set<number>();
       } else if (data.type === "CaptureTargetStatusChanged") {
         captureActive = data.is_active;
         captureTitle = data.title;
@@ -194,7 +154,11 @@
       });
       pendingAutoFoldAssistantMessages.clear();
       
-      const message: ChatMessage = { role: "user", content: [{ type: "text", text: inputMessage }] };
+      const message: ChatMessage = {
+        role: "user",
+        content: { parts: [{ type: "text", data: inputMessage }] },
+        reasoning_content: { parts: [] }
+      };
       const result = await withToast(() => invoke("add_message", { message }), "Failed to send message");
       if (result !== undefined) {
         inputMessage = "";
@@ -226,12 +190,14 @@
     showSettings = true;
   }
 
-  function getMessageText(content: ChatMessagePart[]): string {
-    return content.filter(part => part.type === "text").map(part => (part as TextContent).text).join("");
-  }
-
-  function getMessageTextFromParts(parts: ChatMessageAssistantPart[]): string {
-    return parts.flatMap(part => part.content).filter(part => part.type === "text").map(part => (part as TextContent).text).join("");
+  function getMessageText(content: LlmChatMessageContent): string {
+    return content.parts
+      .flatMap(part => {
+        if (part.type === "text") return [part.data];
+        if (part.type === "tool_response") return [getMessageText(part.data.content)];
+        return [];
+      })
+      .join("");
   }
 
   function cycleTheme() {
@@ -299,53 +265,70 @@
     {:else}
       {#each messages as message, messageIndex}
         {#if message.role === 'assistant'}
-          {#each message.parts as part, partIndex}
-            {#if part.is_reasoning}
-              {@const key = `${messageIndex}-${partIndex}`}
-              {@const isExpanded = expandedReasoning.has(key)}
-              <div class="mb-[10px] p-2 border border-neutral-300 rounded-lg bg-neutral-50 text-neutral-700">
-                <button 
-                  onclick={() => toggleReasoning(key)}
-                  class="flex items-center gap-2 text-xs text-neutral-500 font-medium hover:text-neutral-700 transition-colors cursor-pointer w-full text-left"
-                >
-                  {#if isExpanded}
-                    <RiArrowDownSLine size="14" />
-                  {:else}
-                    <RiArrowRightSLine size="14" />
-                  {/if}
-                  思考过程
-                </button>
+          {#if message.reasoning_content.parts.length > 0}
+            {@const isExpanded = expandedReasoning.has(messageIndex)}
+            <div class="mb-[10px] p-2 border border-neutral-300 rounded-lg bg-neutral-50 text-neutral-700">
+              <button 
+                onclick={() => toggleReasoning(messageIndex)}
+                class="flex items-center gap-2 text-xs text-neutral-500 font-medium hover:text-neutral-700 transition-colors cursor-pointer w-full text-left"
+              >
                 {#if isExpanded}
-                  <div class="text-sm mt-2 pl-4 border-l-2 border-neutral-300">{getMessageText(part.content)}</div>
+                  <RiArrowDownSLine size="14" />
+                {:else}
+                  <RiArrowRightSLine size="14" />
                 {/if}
-              </div>
-            {:else}
-              <div class="mb-[10px] p-2">{getMessageText(part.content)}</div>
-            {/if}
-          {/each}
-          <!-- Display tool calls -->
-          {#each message.tools as tool}
-            <div class="mb-[10px] p-3 border border-blue-300 rounded-lg bg-blue-50 text-blue-800">
-              <div class="flex items-center gap-2">
-                <div class="text-sm font-medium">🔧 工具调用: {tool.fn_name}</div>
-                <div class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded">ID: {tool.call_id}</div>
-              </div>
-              <div class="text-sm mt-2 font-mono bg-white p-2 rounded border">
-                <pre class="whitespace-pre-wrap">{JSON.stringify(tool.fn_arguments, null, 2)}</pre>
-              </div>
+                思考过程
+              </button>
+              {#if isExpanded}
+                <div class="text-sm mt-2 pl-4 border-l-2 border-neutral-300">{getMessageText(message.reasoning_content)}</div>
+              {/if}
             </div>
+          {/if}
+
+          {#each message.content.parts as part}
+            {#if part.type === 'text'}
+              <div class="mb-[10px] p-2">{part.data}</div>
+            {:else if part.type === 'tool_call'}
+              <div class="mb-[10px] p-3 border border-blue-300 rounded-lg bg-blue-50 text-blue-800">
+                <div class="flex items-center gap-2">
+                  <div class="text-sm font-medium">🔧 工具调用: {part.data.tool_name}</div>
+                  <div class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                </div>
+                <div class="text-sm mt-2 font-mono bg-white p-2 rounded border">
+                  <pre class="whitespace-pre-wrap">{JSON.stringify(part.data.arguments, null, 2)}</pre>
+                </div>
+              </div>
+            {:else if part.type === 'tool_response'}
+              <div class="mb-[10px] p-3 border border-green-300 rounded-lg bg-green-50 text-green-800">
+                <div class="flex items-center gap-2">
+                  <div class="text-sm font-medium">✅ 工具结果</div>
+                  <div class="text-xs text-green-600 bg-green-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                </div>
+                <div class="text-sm mt-2 bg-white p-2 rounded border">
+                  {getMessageText(part.data.content)}
+                </div>
+              </div>
+            {:else if part.type === 'binary'}
+              <div class="mb-[10px] p-3 border border-neutral-300 rounded-lg bg-neutral-50 text-neutral-700">
+                <div class="text-sm">Binary: {part.data.mime_type}</div>
+              </div>
+            {/if}
           {/each}
         {:else if message.role === 'tool'}
           <!-- Tool Result -->
-          <div class="mb-[10px] p-3 border border-green-300 rounded-lg bg-green-50 text-green-800">
-            <div class="flex items-center gap-2">
-              <div class="text-sm font-medium">✅ 工具结果: {message.name}</div>
-              <div class="text-xs text-green-600 bg-green-100 px-2 py-1 rounded">ID: {message.tool_call_id}</div>
-            </div>
-            <div class="text-sm mt-2 bg-white p-2 rounded border">
-              {getMessageText(message.content)}
-            </div>
-          </div>
+          {#each message.content.parts as part}
+            {#if part.type === 'tool_response'}
+              <div class="mb-[10px] p-3 border border-green-300 rounded-lg bg-green-50 text-green-800">
+                <div class="flex items-center gap-2">
+                  <div class="text-sm font-medium">✅ 工具结果</div>
+                  <div class="text-xs text-green-600 bg-green-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                </div>
+                <div class="text-sm mt-2 bg-white p-2 rounded border">
+                  {getMessageText(part.data.content)}
+                </div>
+              </div>
+            {/if}
+          {/each}
         {:else}
           <div class="mb-[10px] p-[8px_12px] rounded-lg max-w-[70%] bg-primary text-primary-content self-end ml-auto">{getMessageText(message.content)}</div>
         {/if}

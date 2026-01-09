@@ -19,53 +19,57 @@ export interface AgentConfig {
   exec_mode: AgentExecuteMode;
 }
 
+export type ProxyMode = "off" | "manual" | "system";
+
+export interface ProxyConfig {
+  mode: ProxyMode;
+  address?: string;
+}
+
 export interface AppPreferences {
   version: number;
   models: ModelConfig[];
   agents: AgentConfig[];
   active_agent: string;
-  proxy: string | null;
+  proxy: ProxyConfig | null;
 }
 
 export type ChatAgentStatus = "Idle" | "Thinking" | "Responding";
 
-export interface TextContent {
-  type: "text";
-  text: string;
+export type LlmRole = "system" | "user" | "assistant" | "tool";
+
+export interface LlmChatMessageContent {
+  parts: LlmChatMessageContentPart[];
 }
 
-export interface ImageUrlContent {
-  type: "image_url";
-  url: string;
+export interface LlmChatMessageBinaryContentPart {
+  mime_type: string;
+  base64_data: string;
+  filename?: string | null;
 }
 
-export type ChatMessagePart = TextContent | ImageUrlContent;
-
-export interface ChatMessageUser {
-  content: ChatMessagePart[];
-}
-
-export interface ChatMessageAssistantPart {
-  content: ChatMessagePart[];
-  is_reasoning: boolean;
-}
-
-export interface ToolCall {
+export interface LlmChatMessageToolCallContentPart {
   call_id: string;
-  fn_name: string;
-  fn_arguments: any;
+  tool_name: string;
+  arguments: any;
 }
 
-export interface ChatMessageTool {
-  tool_call_id: string;
-  name: string;
-  content: ChatMessagePart[];
+export interface LlmChatMessageToolResponseContentPart {
+  call_id: string;
+  content: LlmChatMessageContent;
 }
 
-export type ChatMessage =
-  | { role: "user"; content: ChatMessagePart[] }
-  | { role: "assistant"; parts: ChatMessageAssistantPart[]; tools: ToolCall[] }
-  | { role: "tool"; tool_call_id: string; name: string; content: ChatMessagePart[] };
+export type LlmChatMessageContentPart =
+  | { type: "text"; data: string }
+  | { type: "binary"; data: LlmChatMessageBinaryContentPart }
+  | { type: "tool_call"; data: LlmChatMessageToolCallContentPart }
+  | { type: "tool_response"; data: LlmChatMessageToolResponseContentPart };
+
+export interface ChatMessage {
+  role: LlmRole;
+  content: LlmChatMessageContent;
+  reasoning_content: LlmChatMessageContent;
+}
 
 export interface InitialChatMessage {
   type: "InitialChat";
@@ -74,8 +78,15 @@ export interface InitialChatMessage {
 
 export interface NewChatMessage {
   type: "NewChat";
-  mode: "New" | "Delta";
   message: ChatMessage;
+}
+
+export interface ChatMessageDeltaMessage {
+  type: "ChatMessageDelta";
+  delta: {
+    delta: LlmChatMessageContentPart;
+    is_reasoning: boolean;
+  };
 }
 
 export interface ClearChatMessage {
@@ -97,6 +108,7 @@ export interface CaptureTargetStatusChangedMessage {
 export type AppMessageEvent =
   | InitialChatMessage
   | NewChatMessage
+  | ChatMessageDeltaMessage
   | ClearChatMessage
   | ChatAgentStatusUpdateMessage
   | CaptureTargetStatusChangedMessage;

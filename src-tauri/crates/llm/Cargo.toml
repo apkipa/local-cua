@@ -1,0 +1,18 @@
+[package]
+name = "local-cua-llm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.22.1"
+bytes = "1.11.0"
+futures = "0.3.31"
+local-cua-eventsource = { path = "../eventsource" }
+reqwest = { version = "0.13.1", features = ["stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1.13.2"
+thiserror = "2.0.17"
+
+[dev-dependencies]
+tokio = { version = "1.48.0", features = ["full"] }

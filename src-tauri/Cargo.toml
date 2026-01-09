@@ -53,3 +53,9 @@ bytes = "1.11.0"
 itertools = "0.14.0"
 base64 = "0.22.1"
 smallvec = "1.13.2"
+
+[dependencies.local-cua-llm]
+path = "crates/llm"
+
+[workspace]
+members = ["crates/llm", "crates/eventsource"]

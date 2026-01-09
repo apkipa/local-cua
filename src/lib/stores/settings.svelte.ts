@@ -1,16 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "svelte-sonner";
-import type { AppPreferences, ModelConfig, AgentConfig } from "../types";
+import type { AppPreferences, ModelConfig, AgentConfig, ProxyConfig } from "../types";
 
 export class SettingsStore {
-  config = $state<AppPreferences>({ version: 1, models: [], agents: [], active_agent: "", proxy: null });
+  config = $state<AppPreferences>({ version: 1, models: [], agents: [], active_agent: "", proxy: { mode: "off" } });
   hasChanges = $state(false);
   isLoaded = $state(false);
 
   async load() {
     try {
-      const rawConfig: AppPreferences = await invoke("get_config");
-      this.config = rawConfig;
+      const rawConfig: any = await invoke("get_config");
+      this.config = rawConfig as AppPreferences;
       // Ensure agents array exists if loading from old config
       if (!this.config.agents) {
         this.config.agents = [];
@@ -19,9 +19,9 @@ export class SettingsStore {
       if (!this.config.active_agent) {
         this.config.active_agent = "";
       }
-      // Ensure proxy exists
+      // Ensure proxy exists with default value
       if (this.config.proxy === undefined) {
-        this.config.proxy = null;
+        this.config.proxy = { mode: "off" };
       }
       this.hasChanges = false;
       this.isLoaded = true;
@@ -107,8 +107,14 @@ export class SettingsStore {
     this.hasChanges = true;
   }
 
+  setProxyConfig(proxyConfig: ProxyConfig | null) {
+    this.config.proxy = proxyConfig;
+    this.hasChanges = true;
+  }
+
+  // For backward compatibility
   setProxy(proxy: string | null) {
-    this.config.proxy = proxy;
+    this.config.proxy = proxy ? { mode: "manual", address: proxy } : { mode: "off" };
     this.hasChanges = true;
   }
 

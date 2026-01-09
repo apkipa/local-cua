@@ -3182,6 +3182,7 @@ dependencies = [
  "genai",
  "image",
  "itertools 0.14.0",
+ "local-cua-llm",
  "microseh",
  "minijinja",
  "regex",
@@ -3202,6 +3203,31 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "xcap",
+]
+
+[[package]]
+name = "local-cua-eventsource"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "thiserror 2.0.17",
+]
+
+[[package]]
+name = "local-cua-llm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "local-cua-eventsource",
+ "reqwest 0.13.1",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.17",
+ "tokio",
 ]
 
 [[package]]

@@ -1,10 +1,9 @@
 //! Minimal Server-Sent Events (SSE) / EventSource decoder.
 //!
-//! This module is intentionally small and dependency-light:
-//! - It works on top of `reqwest`'s byte stream (`Response::bytes_stream()`), so we only need
-//!   `reqwest` with the `stream` feature enabled.
-//! - It does *not* implement reconnection, `Last-Event-ID` replay, or HTTP request management.
-//!   Those behaviors are best implemented by the caller (e.g. in a `do_stream_chat_completion_request`).
+//! This crate is intentionally small and dependency-light:
+//! - Works on top of `reqwest`'s byte stream (`Response::bytes_stream()`), but does not depend on
+//!   `reqwest` itself; any `Stream<Item = Result<Bytes, E>>` works.
+//! - Does *not* implement reconnection, `Last-Event-ID` replay, or HTTP request management.
 //!
 //! ## What it decodes
 //! SSE is a line-oriented format. An event is a sequence of `field:value` lines terminated by an
@@ -16,44 +15,32 @@
 //! - comment lines that start with `:` (ignored)
 //!
 //! Unknown fields are ignored.
-//!
-//! ## Usage
-//! ```ignore
-//! use futures::StreamExt;
-//! use crate::llm::eventsource::EventSourceStream;
-//!
-//! let resp = client.post(url).body(body).send().await?;
-//! let mut sse = EventSourceStream::new(resp.bytes_stream());
-//!
-//! while let Some(ev) = sse.next().await {
-//!   let ev = ev?;
-//!   // Most APIs put the payload in `ev.data`.
-//!   //
-//!   // Note: A `"[DONE]"` sentinel is *provider-specific* (e.g. OpenAI chat-completions streaming),
-//!   // not part of the SSE spec. Keep this check in your provider adapter layer rather than in
-//!   // this generic SSE decoder.
-//!   if ev.data.trim() == "[DONE]" { break; } // only if your provider uses it
-//! }
-//! ```
-//!
-//! ## Efficiency notes
-//! This implementation is optimized for typical API SSE payloads (many small events):
-//! - It buffers incoming bytes into a `BytesMut` until it can split complete lines.
-//! - It only attempts UTF-8 decoding on complete lines (so multi-byte code points spanning chunks
-//!   are handled correctly).
-//! - It still copies bytes from the HTTP stream into the internal buffer, and copies field values
-//!   into owned `String`s. For OpenAI-like streams, the dominant cost is usually JSON parsing,
-//!   not this framing step.
-//!
-//! Worst-case behavior to be aware of:
-//! - If the server sends a very large line/event without newlines, the internal buffer will grow
-//!   until it sees a newline (no hard limit is enforced here).
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use std::{
     pin::Pin,
     task::{Context, Poll},
 };
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Utf8(#[from] std::str::Utf8Error),
+
+    #[error("eventsource stream error")]
+    Stream(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl Error {
+    fn stream<E>(err: E) -> Self
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Self::Stream(Box::new(err))
+    }
+}
 
 /// A decoded SSE event.
 ///
@@ -113,7 +100,7 @@ impl EventBuilder {
     }
 }
 
-/// Minimal SSE (EventSource) decoder for a `reqwest::Response::bytes_stream()`.
+/// Minimal SSE (EventSource) decoder for a byte stream.
 ///
 /// - Decodes SSE framing (`\\n` / `\\r\\n`, blank line terminates an event)
 /// - Supports `data`, `event`, `id`, `retry` fields and ignores others
@@ -184,7 +171,7 @@ impl<S> EventSourceStream<S> {
         }
     }
 
-    fn try_parse_event(&mut self) -> crate::error::Result<Option<EventSourceEvent>> {
+    fn try_parse_event(&mut self) -> Result<Option<EventSourceEvent>> {
         while let Some(line_bytes) = self.try_take_line_bytes() {
             let line = std::str::from_utf8(&line_bytes)?;
             if line.is_empty() {
@@ -202,10 +189,10 @@ impl<S> EventSourceStream<S> {
 
 impl<S, E> Stream for EventSourceStream<S>
 where
-    S: Stream<Item = Result<Bytes, E>> + Unpin,
+    S: Stream<Item = std::result::Result<Bytes, E>> + Unpin,
     E: std::error::Error + Send + Sync + 'static,
 {
-    type Item = crate::error::Result<EventSourceEvent>;
+    type Item = Result<EventSourceEvent>;
 
     fn poll_next(
         mut self: Pin<&mut Self>,
@@ -227,7 +214,7 @@ where
                     self.buf.extend_from_slice(&chunk);
                 }
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Some(Err(crate::error::Error::new(e))));
+                    return Poll::Ready(Some(Err(Error::stream(e))));
                 }
                 Poll::Ready(None) => {
                     self.eof = true;

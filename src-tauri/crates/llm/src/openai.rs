@@ -12,16 +12,13 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::pin::Pin;
 
-use crate::llm::LlmChatMessage;
 use crate::{
-    error::bail,
-    llm::eventsource::EventSourceStream,
-    llm::{
-        LlmChatMessageBinaryContentPart, LlmChatMessageContent, LlmChatMessageContentPart,
-        LlmChatMessageToolCallContentPart, LlmChatStreamDeltaResponse, LlmChatStreamEvent, LlmRole,
-        LlmSendReasoningMode, LlmTokenUsage, LlmToolDefinition,
-    },
+    LlmChatMessage, LlmChatMessageBinaryContentPart, LlmChatMessageContent,
+    LlmChatMessageContentPart, LlmChatMessageToolCallContentPart, LlmChatResponse,
+    LlmChatStreamDeltaResponse, LlmChatStreamEvent, LlmRole, LlmSendReasoningMode, LlmTokenUsage,
+    LlmToolDefinition,
 };
+use local_cua_eventsource::EventSourceStream;
 
 const DATA_URI_PREFIX: &str = "data:";
 const DATA_URI_BASE64_SEP: &str = ";base64,";
@@ -673,12 +670,11 @@ fn ir_messages_to_openai_messages(
         segments: &segs,
         send_reasonings,
         last_user_idx,
-    })
-    .map_err(crate::error::Error::new)?;
+    })?;
 
     match v {
         serde_json::Value::Array(arr) => Ok(arr),
-        _ => bail!("OpenAI messages serialization must be a JSON array"),
+        _ => crate::bail!("OpenAI messages serialization must be a JSON array"),
     }
 }
 
@@ -737,13 +733,12 @@ fn assemble_completion_request_bytes(
         send_reasonings,
         last_user_idx,
     }
-    .serialize(&mut ser)
-    .map_err(crate::error::Error::new)?;
+    .serialize(&mut ser)?;
 
     Ok(bytes.into_inner().freeze())
 }
 
-fn disassemble_completion_response(resp_bytes: Bytes) -> crate::error::Result<LlmChatMessage> {
+fn disassemble_completion_response(resp_bytes: Bytes) -> crate::error::Result<LlmChatResponse> {
     #[derive(Deserialize)]
     struct ToolCallFn {
         name: String,
@@ -786,11 +781,11 @@ fn disassemble_completion_response(resp_bytes: Bytes) -> crate::error::Result<Ll
 
     let resp: Response = serde_json::from_slice(&resp_bytes)?;
     if let Some(error) = resp.error {
-        bail!("OpenAI API error: {}", error);
+        crate::bail!("OpenAI API error: {}", error);
     }
 
     let Some(choice) = resp.choices.into_iter().next() else {
-        bail!("OpenAI API response missing choices");
+        crate::bail!("OpenAI API response missing choices");
     };
 
     let mut parts = Vec::new();
@@ -818,9 +813,16 @@ fn disassemble_completion_response(resp_bytes: Bytes) -> crate::error::Result<Ll
             .reasoning_content
             .map(|s| LlmChatMessageContent::text(s))
             .unwrap_or_default(),
+        reasoning_signature: None,
     };
 
-    Ok(msg)
+    let usage = resp
+        .usage
+        .and_then(|usage| openai_usage_to_token_usage(&usage));
+    Ok(LlmChatResponse {
+        message: msg,
+        usage,
+    })
 }
 
 fn openai_content_to_ir_parts(
@@ -1037,7 +1039,7 @@ fn openai_usage_to_token_usage(v: &serde_json::Value) -> Option<LlmTokenUsage> {
         cache_write_tokens: None,
         tool_tokens: None,
         thoughts_tokens: None,
-        raw: None,
+        raw: Some(v.clone()),
     })
 }
 
@@ -1104,7 +1106,7 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
 
     let resp: Response = serde_json::from_str(data)?;
     if let Some(error) = resp.error {
-        bail!("OpenAI API error: {}", error);
+        crate::bail!("OpenAI API error: {}", error);
     }
 
     let mut events = Vec::new();
@@ -1211,7 +1213,7 @@ pub(super) async fn do_chat_completion_request(
     tools: &[LlmToolDefinition],
     extra_body: &serde_json::Value,
     send_reasonings: LlmSendReasoningMode,
-) -> crate::error::Result<LlmChatMessage> {
+) -> crate::error::Result<LlmChatResponse> {
     let body =
         assemble_completion_request(model, messages, tools, false, extra_body, send_reasonings)?;
 
@@ -1225,7 +1227,7 @@ pub(super) async fn do_chat_completion_request(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        bail!(
+        crate::bail!(
             "OpenAI chat completion request failed: HTTP {}: {}",
             status,
             text
@@ -1269,7 +1271,7 @@ pub(super) async fn do_stream_chat_completion_request(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        bail!(
+        crate::bail!(
             "OpenAI chat completion request failed: HTTP {}: {}",
             status,
             text
@@ -1324,7 +1326,7 @@ pub(super) async fn do_stream_chat_completion_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::{
+    use crate::{
         LlmChatMessageBinaryContentPart, LlmChatMessageContent, LlmChatMessageContentPart,
         LlmChatMessageToolCallContentPart, LlmChatMessageToolResponseContentPart, LlmRole,
         LlmToolDefinition,
@@ -1337,6 +1339,7 @@ mod tests {
             role,
             content: LlmChatMessageContent { parts },
             reasoning_content: Default::default(),
+            reasoning_signature: None,
         }
     }
 
@@ -1639,8 +1642,9 @@ mod tests {
             }]
         });
 
-        let msg = disassemble_completion_response(Bytes::from(serde_json::to_vec(&resp).unwrap()))
+        let resp = disassemble_completion_response(Bytes::from(serde_json::to_vec(&resp).unwrap()))
             .unwrap();
+        let msg = resp.message;
         assert!(matches!(msg.role, LlmRole::Assistant));
         assert!(
             msg.content
