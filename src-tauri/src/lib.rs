@@ -3,11 +3,11 @@ pub mod agent;
 pub mod capture;
 pub mod config;
 pub mod error;
+pub mod llm;
 pub mod platform;
 pub mod types;
 pub mod util;
 pub mod watch;
-pub mod llm;
 
 use std::fmt::Write;
 

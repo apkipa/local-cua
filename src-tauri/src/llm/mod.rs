@@ -8,7 +8,7 @@
 //! - [`LlmChatMessage`] / [`LlmChatMessageContentPart`] are IR; they are not intended to be sent to
 //!   providers as-is.
 //! - Streaming is treated as incremental delivery of a final assistant message:
-//!   [`LlmChatStreamDeltaResponse`] is for UI updates (append text / show tool calls).
+//!   [`LlmChatStreamEvent`] yields deltas and optional usage updates.
 //! - Tool-call argument fragments are provider-specific; adapters should aggregate internally and
 //!   only emit a complete tool call to consumers.
 //! - `reasoning_content` is modeled as full [`LlmChatMessageContent`] because some models require
@@ -17,10 +17,42 @@
 //! TODO: Consider adding a capability-aware validation layer (or per-provider builders) so
 //! semantically invalid combinations can be rejected early without assuming every provider
 //! supports every feature.
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+use std::pin::Pin;
 
-pub mod openai;
 pub(crate) mod eventsource;
+pub mod openai;
+
+/// How (and whether) to include assistant reasoning from previous turns when sending a request to a provider.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum LlmSendReasoningMode {
+    /// Do not send any previously-recorded reasoning to the provider.
+    DoNotSend,
+    /// Send reasoning for assistant messages since the most recent user message.
+    ///
+    /// This is useful for providers/models that expect "reasoning" to be round-tripped, while keeping
+    /// requests smaller than "send everything".
+    SendRecentOnly,
+}
+
+/// Provider capability knobs that influence how IR is mapped into provider requests.
+///
+/// This is intentionally small; treat it as an adapter-facing config that can evolve over time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmClientCapabilities {
+    /// Whether to include past assistant reasoning in outgoing requests.
+    pub send_reasonings: LlmSendReasoningMode,
+}
+
+impl Default for LlmClientCapabilities {
+    fn default() -> Self {
+        Self {
+            send_reasonings: LlmSendReasoningMode::DoNotSend,
+        }
+    }
+}
 
 /// The role of a message in the conversation.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -33,6 +65,51 @@ pub enum LlmRole {
     Assistant,
     /// Tool output (result of a tool call).
     Tool,
+}
+
+/// Token usage for a single provider request/response.
+///
+/// Design goals:
+/// - Works for both non-streaming and streaming usage reporting.
+/// - Supports partial/gradual updates (many providers only return usage at the end, some return
+///   cumulative usage during streaming, and some omit usage entirely).
+/// - Captures common cross-provider breakdowns (reasoning, cache, tools, thoughts) without
+///   depending on any one provider's schema.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LlmTokenUsage {
+    /// Prompt/input tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Completion/output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<u64>,
+    /// Total tokens (prompt + completion, and provider-specific extras).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+
+    /// Reasoning/thought tokens (e.g. OpenAI `completion_tokens_details.reasoning_tokens`,
+    /// Gemini `thoughtsTokenCount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+
+    /// Tokens read from a prompt cache (e.g. OpenAI `prompt_tokens_details.cached_tokens`,
+    /// Claude `cache_read_input_tokens`, Gemini `cachedContentTokenCount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// Tokens written/created into a prompt cache (e.g. Claude `cache_creation_input_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+
+    /// Tool-related tokens (e.g. Gemini `toolUsePromptTokenCount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_tokens: Option<u64>,
+    /// Model-reported "thoughts" tokens (Gemini-specific but kept as a generic field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thoughts_tokens: Option<u64>,
+
+    /// Provider-specific raw usage payload (optional, for debugging/analytics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<serde_json::Value>,
 }
 
 /// A single chat message in IR form.
@@ -165,12 +242,84 @@ impl LlmChatMessageContent {
 pub enum LlmChatMessageContentPart {
     /// Plain text.
     Text(String),
-    /// Binary payload (e.g. image/file), base64-encoded.
+    /// Binary payload (e.g. image/file).
     Binary(LlmChatMessageBinaryContentPart),
     /// A tool call request emitted by the assistant.
     ToolCall(LlmChatMessageToolCallContentPart),
     /// A tool response payload (usually used with [`LlmRole::Tool`]).
     ToolResponse(LlmChatMessageToolResponseContentPart),
+}
+
+/// A chat request passed to an LLM provider.
+///
+/// Internally represented as a "rope of slices" (`&[&[LlmChatMessage]]`) so callers can stitch
+/// together existing message slices (history, ephemeral prefix, etc.) without building a new
+/// `Vec<LlmChatMessage>`.
+#[derive(Debug, Clone)]
+pub struct LlmRequest<'a> {
+    segments: SmallVec<[&'a [LlmChatMessage]; 2]>,
+}
+
+impl<'a> LlmRequest<'a> {
+    /// Create a request from a single message slice.
+    pub fn new(messages: &'a [LlmChatMessage]) -> Self {
+        let mut segments: SmallVec<[&'a [LlmChatMessage]; 2]> = SmallVec::new();
+        segments.push(messages);
+        Self { segments }
+    }
+
+    /// Return the message rope as a slice-of-slices.
+    pub fn segments(&self) -> &[&'a [LlmChatMessage]] {
+        self.segments.as_slice()
+    }
+
+    /// Prepend a message slice to the request.
+    pub fn prepend(self, prefix: &'a [LlmChatMessage]) -> Self {
+        if prefix.is_empty() {
+            return self;
+        }
+        let mut segments = self.segments;
+        segments.insert(0, prefix);
+        Self { segments }
+    }
+
+    /// Prepend a single message to the request.
+    pub fn prepend_one(self, prefix: &'a LlmChatMessage) -> Self {
+        self.prepend(std::slice::from_ref(prefix))
+    }
+
+    /// Append a message slice to the request.
+    pub fn append(self, suffix: &'a [LlmChatMessage]) -> Self {
+        if suffix.is_empty() {
+            return self;
+        }
+        let mut segments = self.segments;
+        segments.push(suffix);
+        Self { segments }
+    }
+
+    /// Append a single message to the request.
+    pub fn append_one(self, suffix: &'a LlmChatMessage) -> Self {
+        self.append(std::slice::from_ref(suffix))
+    }
+}
+
+impl<'a> From<&'a [LlmChatMessage]> for LlmRequest<'a> {
+    fn from(messages: &'a [LlmChatMessage]) -> Self {
+        Self::new(messages)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [LlmChatMessage; N]> for LlmRequest<'a> {
+    fn from(messages: &'a [LlmChatMessage; N]) -> Self {
+        Self::new(messages.as_slice())
+    }
+}
+
+impl<'a> From<&'a Vec<LlmChatMessage>> for LlmRequest<'a> {
+    fn from(messages: &'a Vec<LlmChatMessage>) -> Self {
+        Self::new(messages.as_slice())
+    }
 }
 
 impl LlmChatMessageContentPart {
@@ -180,14 +329,14 @@ impl LlmChatMessageContentPart {
     }
 
     /// Construct a binary part.
-    pub fn binary<S1: Into<String>, S2: Into<String>>(
-        mime_type: S1,
-        base64_data: S2,
+    pub fn binary<S: Into<String>, B: Into<Bytes>>(
+        mime_type: S,
+        data: B,
         filename: Option<String>,
     ) -> Self {
         LlmChatMessageContentPart::Binary(LlmChatMessageBinaryContentPart {
             mime_type: mime_type.into(),
-            base64_data: base64_data.into(),
+            data: data.into(),
             filename,
         })
     }
@@ -218,10 +367,42 @@ impl LlmChatMessageContentPart {
 pub struct LlmChatMessageBinaryContentPart {
     /// MIME type of the payload (e.g. `image/png`).
     pub mime_type: String,
-    /// Base64-encoded payload (no data URI prefix).
-    pub base64_data: String,
+    /// Raw binary payload.
+    ///
+    /// Serialized to/from JSON as base64 to keep the frontend wire format stable.
+    #[serde(rename = "base64_data", with = "serde_base64_bytes")]
+    pub data: Bytes,
     /// Optional filename hint for display or provider adapters.
     pub filename: Option<String>,
+}
+
+mod serde_base64_bytes {
+    use base64::Engine;
+    use base64::display::Base64Display;
+    use base64::engine::general_purpose;
+    use bytes::Bytes;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.collect_str(&Base64Display::new(
+            bytes.as_ref(),
+            &general_purpose::STANDARD,
+        ))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Bytes, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        let decoded = general_purpose::STANDARD
+            .decode(s.as_bytes())
+            .map_err(serde::de::Error::custom)?;
+        Ok(Bytes::from(decoded))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +439,16 @@ pub struct LlmChatStreamDeltaResponse {
     pub is_reasoning: bool,
 }
 
+/// Streaming event emitted by a provider adapter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LlmChatStreamEvent {
+    /// Content/tool deltas (append text, add tool calls, etc.).
+    Delta(LlmChatStreamDeltaResponse),
+    /// Token usage update (typically cumulative; may only appear at the end).
+    Usage(LlmTokenUsage),
+}
+
 /// The kind of LLM provider. Determines the request and response formats.
 #[derive(Debug, Clone, Copy)]
 pub enum LlmProviderKind {
@@ -270,6 +461,31 @@ pub enum LlmProviderKind {
 }
 
 #[derive(Debug, Clone)]
+pub struct LlmToolDefinition {
+    /// Tool name.
+    pub name: String,
+    /// Tool description.
+    pub description: Option<String>,
+    /// Tool parameter schema.
+    pub schema: Option<serde_json::Value>,
+}
+
+impl LlmToolDefinition {
+    /// Create a new tool definition.
+    pub fn new(
+        name: impl Into<String>,
+        description: Option<String>,
+        schema: Option<serde_json::Value>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description,
+            schema,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct LlmClientConfig {
     /// Model identifier (provider-specific).
     pub model: String,
@@ -277,8 +493,16 @@ pub struct LlmClientConfig {
     pub endpoint: String,
     /// Provider kind / protocol family.
     pub provider: LlmProviderKind,
-    /// Provider-specific extra request fields (must be a JSON object for providers that merge fields).
+    /// Tools to expose to the model (provider-specific tool definition mapping handled by adapters).
+    pub tools: Vec<LlmToolDefinition>,
+    /// Provider-specific extra request fields merged into the outgoing request by the adapter.
+    ///
+    /// Note: merge semantics are provider-specific. The OpenAI adapter currently does a shallow
+    /// top-level merge and rejects any conflicting fields (e.g. `model`, `messages`, `stream`,
+    /// and `tools` when tools are configured).
     pub extra_body: serde_json::Value,
+    /// Provider capability knobs that affect request mapping.
+    pub capabilities: LlmClientCapabilities,
 }
 
 impl Default for LlmClientConfig {
@@ -287,7 +511,9 @@ impl Default for LlmClientConfig {
             model: String::new(),
             endpoint: String::new(),
             provider: LlmProviderKind::OpenAI,
+            tools: Vec::new(),
             extra_body: serde_json::json!({}),
+            capabilities: LlmClientCapabilities::default(),
         }
     }
 }
@@ -320,6 +546,12 @@ impl LlmClientBuilder {
         self
     }
 
+    /// Provide tools to expose to the model.
+    pub fn with_tools(mut self, tools: impl IntoIterator<Item = LlmToolDefinition>) -> Self {
+        self.config.tools = tools.into_iter().collect();
+        self
+    }
+
     /// Provide a custom HTTP client (for headers/proxy/etc.).
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
         self.client = Some(client);
@@ -346,22 +578,101 @@ impl LlmClient {
         &self.config
     }
 
-    pub async fn do_chat(
+    /// Get installed tools.
+    pub fn tools(&self) -> &[LlmToolDefinition] {
+        &self.config.tools
+    }
+
+    /// Replace installed tools.
+    pub fn set_tools(&mut self, tools: impl IntoIterator<Item = LlmToolDefinition>) {
+        self.config.tools = tools.into_iter().collect();
+    }
+
+    /// Install (upsert) a tool by name.
+    pub fn install_tool(&mut self, tool: LlmToolDefinition) {
+        if let Some(existing) = self.config.tools.iter_mut().find(|t| t.name == tool.name) {
+            *existing = tool;
+            return;
+        }
+        self.config.tools.push(tool);
+    }
+
+    /// Install (upsert) tools by name.
+    pub fn install_tools(&mut self, tools: impl IntoIterator<Item = LlmToolDefinition>) {
+        for tool in tools {
+            self.install_tool(tool);
+        }
+    }
+
+    /// Remove an installed tool by name.
+    pub fn uninstall_tool(&mut self, name: &str) -> Option<LlmToolDefinition> {
+        let idx = self.config.tools.iter().position(|t| t.name == name)?;
+        Some(self.config.tools.remove(idx))
+    }
+
+    /// Remove all installed tools.
+    pub fn clear_tools(&mut self) {
+        self.config.tools.clear();
+    }
+
+    pub async fn do_chat<'a, R>(&self, request: R) -> crate::error::Result<LlmChatResponse>
+    where
+        R: Into<LlmRequest<'a>>,
+    {
+        let request: LlmRequest<'a> = request.into();
+        let segments = request.segments();
+        let msg = match self.config.provider {
+            LlmProviderKind::OpenAI => {
+                openai::do_chat_completion_request(
+                    &self.client,
+                    &self.config.endpoint,
+                    &self.config.model,
+                    segments,
+                    &self.config.tools,
+                    &self.config.extra_body,
+                    self.config.capabilities.send_reasonings,
+                )
+                .await?
+            }
+            // TODO: Implement Responses API request/response mapping and Gemini support.
+            LlmProviderKind::OpenAIResponses | LlmProviderKind::Gemini => {
+                crate::error::bail!("LLM provider not implemented: {:?}", self.config.provider)
+            }
+        };
+
+        Ok(LlmChatResponse { message: msg })
+    }
+
+    pub async fn do_stream_chat<'a, R>(
         &self,
-        messages: Vec<LlmChatMessage>,
-    ) -> crate::error::Result<LlmChatResponse> {
-        // match self.config.provider {
-        //     LlmProviderKind::OpenAI => {
-        //         // Handle OpenAI chat
-        //     }
-        //     LlmProviderKind::OpenAIResponses => {
-        //         // Handle OpenAI Responses chat
-        //     }
-        //     LlmProviderKind::Gemini => {
-        //         // Handle Gemini chat
-        //     }
-        // }
-        todo!()
+        request: R,
+    ) -> crate::error::Result<
+        Pin<Box<dyn futures::Stream<Item = crate::error::Result<LlmChatStreamEvent>> + Send>>,
+    >
+    where
+        R: Into<LlmRequest<'a>>,
+    {
+        let request: LlmRequest<'a> = request.into();
+        let segments = request.segments();
+
+        match self.config.provider {
+            LlmProviderKind::OpenAI => {
+                openai::do_stream_chat_completion_request(
+                    &self.client,
+                    &self.config.endpoint,
+                    &self.config.model,
+                    segments,
+                    &self.config.tools,
+                    &self.config.extra_body,
+                    self.config.capabilities.send_reasonings,
+                )
+                .await
+            }
+            // TODO: Implement Responses API request/response mapping and Gemini support.
+            LlmProviderKind::OpenAIResponses | LlmProviderKind::Gemini => {
+                crate::error::bail!("LLM provider not implemented: {:?}", self.config.provider)
+            }
+        }
     }
 }
 
