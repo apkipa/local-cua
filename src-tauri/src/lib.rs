@@ -161,6 +161,85 @@ fn content_to_plain_text(content: &LlmChatMessageContent) -> String {
     out
 }
 
+fn build_llm_client(
+    primary_model: &config::ModelConfig,
+    app_config: &AppPreferences,
+    tools: Vec<LlmToolDefinition>,
+) -> crate::error::Result<llm::LlmClient> {
+    let mut headers = HeaderMap::new();
+    if !primary_model.api_key.is_empty() {
+        let value = format!("Bearer {}", primary_model.api_key.trim());
+        headers.insert(AUTHORIZATION, HeaderValue::from_str(&value)?);
+    }
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+    // Add extra headers from model config
+    if let Some(extra_headers) = &primary_model.extra_headers {
+        for (key, value) in extra_headers {
+            headers.insert(
+                reqwest::header::HeaderName::try_from(key.clone())?,
+                reqwest::header::HeaderValue::try_from(value.clone())?,
+            );
+        }
+    }
+
+    let mut http = reqwest::Client::builder().default_headers(headers);
+    if let Some(proxy_config) = &app_config.proxy {
+        match proxy_config.mode {
+            crate::config::ProxyMode::Manual => {
+                if let Some(address) = &proxy_config.address {
+                    http = http.proxy(reqwest::Proxy::all(address)?);
+                }
+            }
+            crate::config::ProxyMode::System => {
+                // TODO: Implement system proxy detection
+                // For now, fall back to no proxy
+            }
+            crate::config::ProxyMode::Off => {
+                // No proxy
+            }
+        }
+    }
+    let http = http.build()?;
+
+    let extra_body = primary_model
+        .extra_body
+        .clone()
+        .unwrap_or(serde_json::json!({}));
+
+    // Convert ModelCapabilities to LlmClientCapabilities
+    let send_reasonings = match primary_model.capabilities.preserve_reasoning {
+        crate::config::ModelPreserveReasoningMode::Never => llm::LlmSendReasoningMode::DoNotSend,
+        crate::config::ModelPreserveReasoningMode::CurrentOnly => llm::LlmSendReasoningMode::SendCurrentTurnOnly,
+        crate::config::ModelPreserveReasoningMode::All => llm::LlmSendReasoningMode::SendAll,
+    };
+
+    let request_compression = match primary_model.capabilities.request_compression {
+        crate::config::ModelRequestCompressionMode::Off => llm::LlmRequestCompressionMode::Off,
+        crate::config::ModelRequestCompressionMode::Gzip => llm::LlmRequestCompressionMode::Gzip,
+        crate::config::ModelRequestCompressionMode::Zstd => llm::LlmRequestCompressionMode::Zstd,
+    };
+
+    let config = LlmClientConfig {
+        model: primary_model.model_id.clone(),
+        endpoint: primary_model.endpoint.clone(),
+        provider: LlmProviderKind::OpenAI,
+        tools: Vec::new(),
+        extra_body,
+        capabilities: llm::LlmClientCapabilities {
+            send_reasonings,
+            request_compression,
+        },
+    };
+    let client = LlmClientBuilder::new()
+        .with_config(config)
+        .with_tools(tools)
+        .with_client(http)
+        .build();
+
+    Ok(client)
+}
+
 async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::Result<()> {
     // Get app config first to set proxy
     let app_config = get_app_config(&app)?;
@@ -230,6 +309,13 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
 
     // 检查模板是否包含 instruction 变量
     let template_has_instruction = primary_system_prompt_template.contains("{{instruction}}");
+    let template_instruction_at_end = primary_system_prompt_template
+        .trim()
+        .ends_with("{{instruction}}");
+    let should_append_instruction_user_message =
+        !template_has_instruction || template_instruction_at_end;
+    let should_embed_instruction_in_system_prompt =
+        template_has_instruction && !template_instruction_at_end;
 
     // 提取第一条用户消息（如果存在）
     let first_user_message = {
@@ -249,18 +335,21 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
     let mut context = HashMap::new();
     context.insert("language".to_string(), app_config.language.clone());
 
-    let primary_system_prompt = if template_has_instruction {
-        // 如果模板包含 instruction，将第一条用户消息渲染进系统提示
-        context.insert(
-            "instruction".to_string(),
-            first_user_message.clone().unwrap_or_default(),
-        );
-        template.render(Value::from(context))?
+    let instruction_text = first_user_message.clone().unwrap_or_default();
+    if should_embed_instruction_in_system_prompt {
+        // 模板包含 instruction，且不在尾部：将第一条用户消息渲染进系统提示
+        context.insert("instruction".to_string(), instruction_text.clone());
     } else {
-        // 如果模板不包含 instruction，设置为空
+        // 模板不包含 instruction，或 instruction 位于尾部：渲染时 instruction 设为空
         context.insert("instruction".to_string(), "".to_string());
-        template.render(Value::from(context))?
-    };
+    }
+    let primary_system_prompt = template.render(Value::from(context))?;
+
+    let mut system_message_prefix = vec![LlmChatMessage::system_text(primary_system_prompt)];
+    // 如果模板没有 instruction，或者 instruction 位于尾部，则将 instruction 作为一条 user 消息追加在 system 后面
+    if should_append_instruction_user_message && first_user_message.is_some() {
+        system_message_prefix.push(LlmChatMessage::user_text(instruction_text));
+    }
 
     let tools = vec![LlmToolDefinition::new(
         "get_current_time",
@@ -272,78 +361,57 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
         })),
     )];
 
+    let client = build_llm_client(&primary_model, &app_config, tools)?;
+
     // Tool call loop
     loop {
-        let history_messages = {
+        let mut was_reasoning = false;
+        let mut tool_calls: Vec<LlmChatMessageToolCallContentPart> = Vec::new();
+
+        let mut stream = {
             let state = state.lock().unwrap();
-            let iter = state.chat_state.messages.iter();
-            if template_has_instruction && first_user_message.is_some() {
-                iter.skip_while(|msg| matches!(msg.role, LlmRole::User))
-                    .cloned()
-                    .collect::<Vec<_>>()
+            let messages = &state.chat_state.messages;
+
+            let start_index = if first_user_message.is_some()
+                && (should_embed_instruction_in_system_prompt
+                    || should_append_instruction_user_message)
+            {
+                // 寻找第一个 role 不是 User 的消息的索引
+                // position 返回的是索引，正好用于切片
+                messages
+                    .iter()
+                    .position(|msg| !matches!(msg.role, LlmRole::User))
+                    .unwrap_or(messages.len()) // 如果全是 User，则起始位置为末尾（空切片）
             } else {
-                iter.cloned().collect::<Vec<_>>()
-            }
+                0
+            };
+            let history_messages: &[LlmChatMessage] = &messages[start_index..];
+
+            let request =
+                LlmRequest::new(system_message_prefix.as_slice()).append(history_messages);
+
+            client.do_stream_chat(request)?
         };
-
-        let system_messages = [LlmChatMessage::system_text(primary_system_prompt.clone())];
-        let request = LlmRequest::new(&system_messages).append(history_messages.as_slice());
-
-        let mut headers = HeaderMap::new();
-        if !primary_model.api_key.is_empty() {
-            let value = format!("Bearer {}", primary_model.api_key.trim());
-            headers.insert(AUTHORIZATION, HeaderValue::from_str(&value)?);
-        }
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-
-        let mut http = reqwest::Client::builder().default_headers(headers);
-        if let Some(proxy_config) = &app_config.proxy {
-            match proxy_config.mode {
-                crate::config::ProxyMode::Manual => {
-                    if let Some(address) = &proxy_config.address {
-                        http = http.proxy(reqwest::Proxy::all(address)?);
-                    }
-                }
-                crate::config::ProxyMode::System => {
-                    // TODO: Implement system proxy detection
-                    // For now, fall back to no proxy
-                }
-                crate::config::ProxyMode::Off => {
-                    // No proxy
-                }
-            }
-        }
-        let http = http.build()?;
-
-        let config = LlmClientConfig {
-            model: primary_model.model_id.clone(),
-            endpoint: primary_model.endpoint.clone(),
-            provider: LlmProviderKind::OpenAI,
-            tools: Vec::new(),
-            extra_body: serde_json::json!({}),
-            capabilities: Default::default(),
-        };
-        let client = LlmClientBuilder::new()
-            .with_config(config)
-            .with_tools(tools.clone())
-            .with_client(http)
-            .build();
 
         // Every request produces exactly one assistant message (possibly tool calls only).
         append_empty_assistant_message(&mut state.lock().unwrap());
 
-        let mut was_reasoning = false;
-        let mut tool_calls: Vec<LlmChatMessageToolCallContentPart> = Vec::new();
-
-        let mut stream = client.do_stream_chat(request).await?;
         while let Some(event) = stream.try_next().await? {
             match event {
                 LlmChatStreamEvent::Delta(delta) => {
-                    if delta.is_reasoning != was_reasoning {
+                    if let LlmChatMessageContentPart::ToolCall(tc) = &delta.delta {
+                        tool_calls.push(tc.clone());
+                    }
+
+                    let should_update_status = delta.is_reasoning != was_reasoning;
+                    if should_update_status {
                         was_reasoning = delta.is_reasoning;
-                        let mut state = state.lock().unwrap();
+                    }
+
+                    let mut state_guard = state.lock().unwrap();
+                    if should_update_status {
                         update_agent_status(
-                            &mut state,
+                            &mut state_guard,
                             if was_reasoning {
                                 types::ChatAgentStatus::Thinking
                             } else {
@@ -352,12 +420,7 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
                             None,
                         );
                     }
-
-                    if let LlmChatMessageContentPart::ToolCall(tc) = &delta.delta {
-                        tool_calls.push(tc.clone());
-                    }
-
-                    append_message_delta(&mut state.lock().unwrap(), delta);
+                    append_message_delta(&mut state_guard, delta);
                 }
                 LlmChatStreamEvent::Usage(_usage) => {}
             }
@@ -367,19 +430,24 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
             return Ok(());
         }
 
-        for tool_call in tool_calls {
-            let result = match tool_call.tool_name.as_str() {
-                "get_current_time" => chrono::Utc::now().to_rfc3339(),
-                _ => "Unknown tool".to_string(),
-            };
-
-            append_message(
-                &mut state.lock().unwrap(),
+        // 工具调用可能很耗时：在不持有锁的情况下执行，完成后再加锁写入消息
+        let tool_response_messages = tool_calls
+            .into_iter()
+            .map(|tool_call| {
+                let result = match tool_call.tool_name.as_str() {
+                    "get_current_time" => chrono::Utc::now().to_rfc3339(),
+                    _ => "Unknown tool".to_string(),
+                };
                 LlmChatMessage::tool_response(
-                    tool_call.call_id.clone(),
+                    tool_call.call_id,
                     LlmChatMessageContent::text(result),
-                ),
-            );
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let mut state_guard = state.lock().unwrap();
+        for message in tool_response_messages {
+            append_message(&mut state_guard, message);
         }
     }
 }

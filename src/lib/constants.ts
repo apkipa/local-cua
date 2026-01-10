@@ -15,6 +15,9 @@ export const DEFAULT_NEW_MODEL: ModelConfig = {
   endpoint: "",
   api_key: "",
   system_prompt: "{{instruction}}",
+  capabilities: { stream: true, preserve_reasoning: "Never", request_compression: "off" },
+  extra_body: null,
+  extra_headers: null,
 };
 
 export const EMPTY_NEW_MODEL: ModelConfig = {
@@ -25,6 +28,9 @@ export const EMPTY_NEW_MODEL: ModelConfig = {
   endpoint: "",
   api_key: "",
   system_prompt: "",
+  capabilities: { stream: true, preserve_reasoning: "Never", request_compression: "off" },
+  extra_body: null,
+  extra_headers: null,
 };
 
 export const MODEL_TEMPLATES: Record<string, Omit<ModelConfig, "id">> = {
@@ -61,6 +67,9 @@ finished(content='xxx') # Use escape characters \\', \\\", and \\n in content pa
 
 ## User Instruction
 {{instruction}}`,
+    capabilities: { stream: true, preserve_reasoning: "Never", request_compression: "off" },
+    extra_body: null,
+    extra_headers: null,
   },
   "glm-4.6v-flash": {
     model_id: "glm-4.6v-flash",
@@ -72,6 +81,9 @@ finished(content='xxx') # Use escape characters \\', \\\", and \\n in content pa
 
 ## User Instruction
 {{instruction}}`,
+    capabilities: { stream: true, preserve_reasoning: "Never", request_compression: "off" },
+    extra_body: { "thinking": { "type": "enabled" } },
+    extra_headers: null,
   },
   "gemini-3-flash-preview": {
     model_id: "gemini-3-flash-preview",
@@ -84,5 +96,8 @@ finished(content='xxx') # Use escape characters \\', \\\", and \\n in content pa
 
 ## User Instruction
 {{instruction}}`,
+    capabilities: { stream: true, preserve_reasoning: "Never", request_compression: "off" },
+    extra_body: null,
+    extra_headers: null,
   },
 };

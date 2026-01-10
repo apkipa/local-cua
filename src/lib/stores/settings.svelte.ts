@@ -23,6 +23,17 @@ export class SettingsStore {
       if (this.config.proxy === undefined) {
         this.config.proxy = { mode: "off" };
       }
+      // Ensure models have capabilities
+      this.config.models = this.config.models.map(model => ({
+        ...model,
+        capabilities: {
+          stream: model.capabilities?.stream ?? true,
+          preserve_reasoning: model.capabilities?.preserve_reasoning ?? "Never",
+          request_compression: model.capabilities?.request_compression ?? "off",
+        },
+        extra_body: model.extra_body ?? null,
+        extra_headers: model.extra_headers ?? null,
+      }));
       this.hasChanges = false;
       this.isLoaded = true;
     } catch (error) {

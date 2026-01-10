@@ -2,6 +2,8 @@ use base64::Engine as _;
 use base64::display::Base64Display;
 use base64::engine::general_purpose;
 use bytes::{BufMut, Bytes, BytesMut};
+use flate2::{Compression, write::GzEncoder};
+use futures::TryStreamExt;
 use reqwest::Body;
 use serde::{
     Deserialize, Serialize,
@@ -10,13 +12,14 @@ use serde::{
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::Write;
 use std::pin::Pin;
 
 use crate::{
     LlmChatMessage, LlmChatMessageBinaryContentPart, LlmChatMessageContent,
     LlmChatMessageContentPart, LlmChatMessageToolCallContentPart, LlmChatResponse,
     LlmChatStreamDeltaResponse, LlmChatStreamEvent, LlmRole, LlmSendReasoningMode, LlmTokenUsage,
-    LlmToolDefinition,
+    LlmRequestCompressionMode, LlmToolDefinition,
 };
 use local_cua_eventsource::EventSourceStream;
 
@@ -550,10 +553,11 @@ impl Serialize for OpenAiMessages<'_, '_> {
             for msg in seg.iter() {
                 let include_reasoning = match self.send_reasonings {
                     LlmSendReasoningMode::DoNotSend => false,
-                    LlmSendReasoningMode::SendRecentOnly => match self.last_user_idx {
+                    LlmSendReasoningMode::SendCurrentTurnOnly => match self.last_user_idx {
                         Some(i) => idx > i,
                         None => true,
                     },
+                    LlmSendReasoningMode::SendAll => true,
                 };
 
                 match msg.role {
@@ -678,17 +682,41 @@ fn ir_messages_to_openai_messages(
     }
 }
 
-fn assemble_completion_request(
+fn compute_last_user_idx(msgs: &[&[LlmChatMessage]]) -> Option<usize> {
+    let mut last_user_idx = None;
+    let mut idx = 0usize;
+    for seg in msgs {
+        for msg in seg.iter() {
+            if matches!(msg.role, LlmRole::User) {
+                last_user_idx = Some(idx);
+            }
+            idx += 1;
+        }
+    }
+    last_user_idx
+}
+
+fn serialize_completion_request_json<W: Write>(
+    writer: &mut W,
     model: &str,
     msgs: &[&[LlmChatMessage]],
     tools: &[LlmToolDefinition],
     stream: bool,
     extra_body: &serde_json::Value,
     send_reasonings: LlmSendReasoningMode,
-) -> crate::error::Result<Body> {
-    let bytes =
-        assemble_completion_request_bytes(model, msgs, tools, stream, extra_body, send_reasonings)?;
-    Ok(bytes.into())
+) -> crate::error::Result<()> {
+    let mut ser = serde_json::Serializer::new(writer);
+    OpenAiCompletionRequest {
+        model,
+        msgs,
+        tools,
+        stream,
+        extra_body,
+        send_reasonings,
+        last_user_idx: compute_last_user_idx(msgs),
+    }
+    .serialize(&mut ser)?;
+    Ok(())
 }
 
 fn assemble_completion_request_bytes(
@@ -712,30 +740,69 @@ fn assemble_completion_request_bytes(
     // If we do it, prefer: stream JSON + stream base64 encoding directly into the body.
     let mut bytes = BytesMut::with_capacity(8 * 1024).writer();
 
-    let mut last_user_idx = None;
-    let mut idx = 0usize;
-    for seg in msgs {
-        for msg in seg.iter() {
-            if matches!(msg.role, LlmRole::User) {
-                last_user_idx = Some(idx);
-            }
-            idx += 1;
-        }
-    }
-
-    let mut ser = serde_json::Serializer::new(&mut bytes);
-    OpenAiCompletionRequest {
+    serialize_completion_request_json(
+        &mut bytes,
         model,
         msgs,
         tools,
         stream,
         extra_body,
         send_reasonings,
-        last_user_idx,
-    }
-    .serialize(&mut ser)?;
+    )?;
 
     Ok(bytes.into_inner().freeze())
+}
+
+fn assemble_completion_request_body(
+    model: &str,
+    msgs: &[&[LlmChatMessage]],
+    tools: &[LlmToolDefinition],
+    stream: bool,
+    extra_body: &serde_json::Value,
+    send_reasonings: LlmSendReasoningMode,
+    request_compression: LlmRequestCompressionMode,
+) -> crate::error::Result<(Body, Option<&'static str>)> {
+    match request_compression {
+        LlmRequestCompressionMode::Off => {
+            let body = assemble_completion_request_bytes(
+                model,
+                msgs,
+                tools,
+                stream,
+                extra_body,
+                send_reasonings,
+            )?;
+            Ok((Body::from(body), None))
+        }
+        LlmRequestCompressionMode::Gzip => {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            serialize_completion_request_json(
+                &mut enc,
+                model,
+                msgs,
+                tools,
+                stream,
+                extra_body,
+                send_reasonings,
+            )?;
+            let compressed = enc.finish()?;
+            Ok((Body::from(compressed), Some("gzip")))
+        }
+        LlmRequestCompressionMode::Zstd => {
+            let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 0)?;
+            serialize_completion_request_json(
+                &mut enc,
+                model,
+                msgs,
+                tools,
+                stream,
+                extra_body,
+                send_reasonings,
+            )?;
+            let compressed = enc.finish()?;
+            Ok((Body::from(compressed), Some("zstd")))
+        }
+    }
 }
 
 fn disassemble_completion_response(resp_bytes: Bytes) -> crate::error::Result<LlmChatResponse> {
@@ -965,7 +1032,7 @@ impl ToolCallAccumulator {
 
         let mut out = Vec::new();
         for idx in indices {
-            let Some(call) = self.calls.get(&idx) else {
+            let Some(call) = self.calls.remove(&idx) else {
                 continue;
             };
             if call.name.is_empty() && call.arguments.is_empty() {
@@ -1213,16 +1280,23 @@ pub(super) async fn do_chat_completion_request(
     tools: &[LlmToolDefinition],
     extra_body: &serde_json::Value,
     send_reasonings: LlmSendReasoningMode,
+    request_compression: LlmRequestCompressionMode,
 ) -> crate::error::Result<LlmChatResponse> {
-    let body =
-        assemble_completion_request(model, messages, tools, false, extra_body, send_reasonings)?;
+    let (body, content_encoding) = assemble_completion_request_body(
+        model,
+        messages,
+        tools,
+        false,
+        extra_body,
+        send_reasonings,
+        request_compression,
+    )?;
 
-    let resp = client
-        .post(endpoint)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
+    let mut req = client.post(endpoint).header("Content-Type", "application/json");
+    if let Some(enc) = content_encoding {
+        req = req.header("Content-Encoding", enc);
+    }
+    let resp = req.body(body).send().await?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -1237,36 +1311,19 @@ pub(super) async fn do_chat_completion_request(
     Ok(disassemble_completion_response(resp.bytes().await?)?)
 }
 
-/// OpenAI streaming chat completion (`stream: true`), yielding incremental deltas as they arrive.
-///
-/// The returned stream yields `LlmChatStreamEvent` items extracted from each SSE `data:`
-/// message (JSON). Provider-specific termination is handled here:
-/// - When an SSE message contains `"[DONE]"`, the stream ends.
-///
-/// Note: Tool-call deltas are buffered and only emitted after the stream finishes, matching the
-/// OpenAI SDK's accumulator behavior (aggregate by `tool_calls[i].index`, then emit final tool calls).
-pub(super) async fn do_stream_chat_completion_request(
+async fn do_stream_chat_completion_request_inner(
     client: &reqwest::Client,
     endpoint: &str,
-    model: &str,
-    messages: &[&[LlmChatMessage]],
-    tools: &[LlmToolDefinition],
-    extra_body: &serde_json::Value,
-    send_reasonings: LlmSendReasoningMode,
+    body: Body,
+    content_encoding: Option<&'static str>,
 ) -> crate::error::Result<
     Pin<Box<dyn futures::Stream<Item = crate::error::Result<LlmChatStreamEvent>> + Send>>,
 > {
-    use futures::StreamExt;
-
-    let body =
-        assemble_completion_request(model, messages, tools, true, extra_body, send_reasonings)?;
-
-    let resp = client
-        .post(endpoint)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
+    let mut req = client.post(endpoint).header("Content-Type", "application/json");
+    if let Some(enc) = content_encoding {
+        req = req.header("Content-Encoding", enc);
+    }
+    let resp = req.body(body).send().await?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -1302,11 +1359,10 @@ pub(super) async fn do_stream_chat_completion_request(
                     return Ok(None);
                 }
 
-                let Some(ev) = sse.next().await else {
+                let Some(ev) = sse.try_next().await? else {
                     done = true;
                     continue;
                 };
-                let ev = ev?;
 
                 if ev.data.trim() == "[DONE]" {
                     done = true;
@@ -1319,6 +1375,51 @@ pub(super) async fn do_stream_chat_completion_request(
             }
         },
     );
+
+    Ok(Box::pin(stream))
+}
+
+/// OpenAI streaming chat completion (`stream: true`), yielding incremental deltas as they arrive.
+///
+/// The returned stream yields `LlmChatStreamEvent` items extracted from each SSE `data:`
+/// message (JSON). Provider-specific termination is handled here:
+/// - When an SSE message contains `"[DONE]"`, the stream ends.
+///
+/// Note: Tool-call deltas are buffered and only emitted after the stream finishes, matching the
+/// OpenAI SDK's accumulator behavior (aggregate by `tool_calls[i].index`, then emit final tool calls).
+pub(super) fn do_stream_chat_completion_request(
+    client: &reqwest::Client,
+    endpoint: &str,
+    model: &str,
+    messages: &[&[LlmChatMessage]],
+    tools: &[LlmToolDefinition],
+    extra_body: &serde_json::Value,
+    send_reasonings: LlmSendReasoningMode,
+    request_compression: LlmRequestCompressionMode,
+) -> crate::error::Result<
+    Pin<Box<dyn futures::Stream<Item = crate::error::Result<LlmChatStreamEvent>> + Send>>,
+> {
+    use futures::StreamExt;
+
+    let (body, content_encoding) = assemble_completion_request_body(
+        model,
+        messages,
+        tools,
+        true,
+        extra_body,
+        send_reasonings,
+        request_compression,
+    )?;
+
+    let client = client.clone();
+    let endpoint = endpoint.to_string();
+
+    let stream = async_stream::try_stream! {
+        let mut inner = do_stream_chat_completion_request_inner(&client, &endpoint, body, content_encoding).await?;
+        while let Some(item) = inner.next().await {
+            yield item?;
+        }
+    };
 
     Ok(Box::pin(stream))
 }
@@ -1618,7 +1719,7 @@ mod tests {
 
         let openai = ir_messages_to_openai_messages(
             vec![before_user, user, after_user],
-            LlmSendReasoningMode::SendRecentOnly,
+            LlmSendReasoningMode::SendCurrentTurnOnly,
         )
         .unwrap();
 
@@ -1759,5 +1860,22 @@ mod tests {
             },
             other => panic!("expected Delta event, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn tool_call_finalize_drains_accumulator() {
+        let mut acc = ToolCallAccumulator::default();
+        acc.ingest(vec![ToolCallDeltaFrag {
+            index: 0,
+            id: Some("call_1".to_string()),
+            name: Some("do".to_string()),
+            arguments_fragment: Some("{\"a\":1}".to_string()),
+        }]);
+
+        let events1 = acc.finalize();
+        assert_eq!(events1.len(), 1);
+
+        let events2 = acc.finalize();
+        assert!(events2.is_empty());
     }
 }

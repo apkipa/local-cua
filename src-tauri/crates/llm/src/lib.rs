@@ -33,8 +33,26 @@ pub enum LlmSendReasoningMode {
     /// Send reasoning for assistant messages since the most recent user message.
     ///
     /// This is useful for providers/models that expect "reasoning" to be round-tripped, while keeping
-    /// requests smaller than "send everything".
-    SendRecentOnly,
+    /// requests smaller than "send everything". Also known as "Interleaved Thinking".
+    SendCurrentTurnOnly,
+    /// Send all previously-recorded reasoning in the conversation history. Also known as
+    /// "Preserved Thinking".
+    SendAll,
+}
+
+/// Compression applied to outgoing provider requests (request body).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmRequestCompressionMode {
+    Off,
+    Gzip,
+    Zstd,
+}
+
+impl Default for LlmRequestCompressionMode {
+    fn default() -> Self {
+        Self::Off
+    }
 }
 
 /// Provider capability knobs that influence how IR is mapped into provider requests.
@@ -44,12 +62,15 @@ pub enum LlmSendReasoningMode {
 pub struct LlmClientCapabilities {
     /// Whether to include past assistant reasoning in outgoing requests.
     pub send_reasonings: LlmSendReasoningMode,
+    /// Whether (and how) to compress outgoing request bodies.
+    pub request_compression: LlmRequestCompressionMode,
 }
 
 impl Default for LlmClientCapabilities {
     fn default() -> Self {
         Self {
             send_reasonings: LlmSendReasoningMode::DoNotSend,
+            request_compression: LlmRequestCompressionMode::Off,
         }
     }
 }
@@ -642,6 +663,7 @@ impl LlmClient {
                     &self.config.tools,
                     &self.config.extra_body,
                     self.config.capabilities.send_reasonings,
+                    self.config.capabilities.request_compression,
                 )
                 .await?
             }
@@ -653,7 +675,7 @@ impl LlmClient {
         Ok(resp)
     }
 
-    pub async fn do_stream_chat<'a, R>(
+    pub fn do_stream_chat<'a, R>(
         &self,
         request: R,
     ) -> crate::error::Result<
@@ -666,18 +688,16 @@ impl LlmClient {
         let segments = request.segments();
 
         match self.config.provider {
-            LlmProviderKind::OpenAI => {
-                openai::do_stream_chat_completion_request(
-                    &self.client,
-                    &self.config.endpoint,
-                    &self.config.model,
-                    segments,
-                    &self.config.tools,
-                    &self.config.extra_body,
-                    self.config.capabilities.send_reasonings,
-                )
-                .await
-            }
+            LlmProviderKind::OpenAI => openai::do_stream_chat_completion_request(
+                &self.client,
+                &self.config.endpoint,
+                &self.config.model,
+                segments,
+                &self.config.tools,
+                &self.config.extra_body,
+                self.config.capabilities.send_reasonings,
+                self.config.capabilities.request_compression,
+            ),
             // TODO: Implement Responses API request/response mapping and Gemini support.
             LlmProviderKind::OpenAIResponses | LlmProviderKind::Gemini => {
                 crate::bail!("LLM provider not implemented: {:?}", self.config.provider)

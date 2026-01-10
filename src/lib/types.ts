@@ -1,3 +1,12 @@
+export type ModelPreserveReasoningMode = "Never" | "CurrentOnly" | "All";
+export type ModelRequestCompressionMode = "off" | "gzip" | "zstd";
+
+export interface ModelCapabilities {
+  stream: boolean;
+  preserve_reasoning: ModelPreserveReasoningMode;
+  request_compression: ModelRequestCompressionMode;
+}
+
 export interface ModelConfig {
   id: string;
   model_id: string;
@@ -6,6 +15,9 @@ export interface ModelConfig {
   endpoint: string;
   api_key: string;
   system_prompt: string;
+  capabilities: ModelCapabilities;
+  extra_body?: Record<string, any> | null;
+  extra_headers?: Record<string, string> | null;
 }
 
 export type AgentExecuteMode =

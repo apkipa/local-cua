@@ -7,7 +7,7 @@
   import SettingsModal from '../components/settings/SettingsModal.svelte';
   import { themeManager } from '$lib/stores/theme.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine } from 'svelte-remixicon';
+  import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine, RiEditLine } from 'svelte-remixicon';
   import { toast } from 'svelte-sonner';
   import type { ChatAgentStatus, ChatMessage, LlmChatMessageContent, LlmChatMessageContentPart, AppMessageEvent } from '$lib/types';
   import { tooltip } from '$lib/actions/tooltip';
@@ -64,6 +64,8 @@
   let captureTitle = $state("");
   let agentStatus = $state<ChatAgentStatus>("Idle");
   let errorMessage = $state<string | null>(null);
+
+  let isEditMode = $state(false);
 
   let activeAgentName = $derived(settingsStore.config.active_agent ? settingsStore.config.agents.find(a => a.id === settingsStore.config.active_agent)?.name : null);
 
@@ -174,8 +176,15 @@
       isClearConfirming = true;
       return;
     }
-    await withToast(() => invoke("clear_chat"), "Failed to clear chat");
-    isClearConfirming = false;
+    const result = await withToast(() => invoke("clear_chat"), "Failed to clear chat");
+    if (result !== undefined) {
+      isClearConfirming = false;
+      if (isEditMode) {
+        isEditMode = false;
+      }
+    } else {
+      isClearConfirming = false;
+    }
   }
 
   async function selectCaptureTarget() {
@@ -208,6 +217,12 @@
   }
 
   $effect(() => {
+    if (!isEditMode) {
+      isClearConfirming = false;
+    }
+  });
+
+  $effect(() => {
     getCurrentWindow().setTitle(`${chatTitle} - local-cua`);
   });
 
@@ -227,18 +242,35 @@
         <span class="badge badge-primary mr-2 self-center">{activeAgentName}</span>
       {/if}
       <button
-        onclick={handleClearChat}
-        onblur={() => isClearConfirming = false}
-        class="grid place-items-center p-[8px] border border-transparent rounded-lg cursor-pointer transition-colors duration-250 shadow-[0_2px_2px_rgba(0,0,0,0.2)] ml-[10px] min-w-[6.5rem] {isClearConfirming ? 'bg-red-500 text-white hover:bg-red-600' : 'bg-base-200 hover:border-primary'}"
+        onclick={() => isEditMode = !isEditMode}
+        aria-pressed={isEditMode}
+        class="flex items-center justify-center gap-2 p-[8px] border border-transparent rounded-lg {isEditMode ? 'bg-green-500 text-white' : 'bg-base-200'} cursor-pointer transition-colors duration-250 shadow-[0_2px_2px_rgba(0,0,0,0.2)] ml-[10px] hover:border-primary min-w-[6.5rem] shrink-0 whitespace-nowrap"
       >
-        <span class="col-start-1 row-start-1 flex items-center justify-center gap-2 transition-all duration-200 {isClearConfirming ? 'opacity-0 invisible scale-90' : 'opacity-100 scale-100'}">
-          <RiChatDeleteLine size="18" />
-          清除聊天
-        </span>
-        <span class="col-start-1 row-start-1 flex items-center justify-center transition-all duration-200 {isClearConfirming ? 'opacity-100 scale-100' : 'opacity-0 invisible scale-90'}">
-          确定？
-        </span>
+        <RiEditLine size="18" />
+        编辑聊天
       </button>
+      <div
+        class="overflow-visible transition-all duration-200 ease-out shrink-0 drop-shadow-[0_2px_2px_rgba(0,0,0,0.2)]"
+        style="max-width: {isEditMode ? '6.5rem' : '0'}; margin-left: {isEditMode ? '10px' : '0'};"
+        aria-hidden={!isEditMode}
+      >
+        <div class="overflow-hidden">
+          <button
+            onclick={handleClearChat}
+            onblur={() => isClearConfirming = false}
+            tabindex={isEditMode ? 0 : -1}
+            class="grid w-full place-items-center p-[8px] border border-transparent rounded-lg cursor-pointer transition-all duration-200 ease-out whitespace-nowrap {isClearConfirming ? 'bg-red-500 text-white hover:bg-red-600' : 'bg-base-200 hover:border-primary'} {isEditMode ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-3 pointer-events-none'}"
+          >
+            <span class="col-start-1 row-start-1 flex items-center justify-center gap-2 transition-all duration-200 {isClearConfirming ? 'opacity-0 invisible scale-90' : 'opacity-100 scale-100'}">
+              <RiChatDeleteLine size="18" />
+              清除聊天
+            </span>
+            <span class="col-start-1 row-start-1 flex items-center justify-center transition-all duration-200 {isClearConfirming ? 'opacity-100 scale-100' : 'opacity-0 invisible scale-90'}">
+              确定？
+            </span>
+          </button>
+        </div>
+      </div>
       <button onclick={selectCaptureTarget} class="flex items-center justify-center gap-2 p-[8px] border border-transparent rounded-lg {captureActive ? 'bg-green-500 text-white' : 'bg-base-200'} cursor-pointer transition-colors duration-250 shadow-[0_2px_2px_rgba(0,0,0,0.2)] ml-[10px] hover:border-primary" use:tooltip={{ content: captureActive ? captureTitle : '', placement: 'bottom-end' }}>
         <RiScreenshot2Line size="18" />
       </button>
