@@ -4,7 +4,8 @@ export const DEFAULT_NEW_AGENT: AgentConfig = {
   id: "",
   name: "",
   description: "",
-  exec_mode: { Solo: { main_model: "" } },
+  model_exec_mode: { Solo: { main_model: "" } },
+  chat_mode: "ChatOnly",
 };
 
 export const DEFAULT_NEW_MODEL: ModelConfig = {

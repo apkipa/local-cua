@@ -90,21 +90,33 @@
       <p class="m-[5px_0] text-sm text-gray-500">{agent.description}</p>
       
       <div class="mt-2">
-        {#if "Solo" in agent.exec_mode}
+        {#if "Solo" in agent.model_exec_mode}
           <div class="badge badge-info gap-2">
             Solo
           </div>
           <span class="ml-2 text-sm">
-            主模型: <span class:text-red-500={getModelInfo(agent.exec_mode.Solo.main_model).isUnknown}>{getModelInfo(agent.exec_mode.Solo.main_model).name}</span>
+            主模型: <span class:text-red-500={getModelInfo(agent.model_exec_mode.Solo.main_model).isUnknown}>{getModelInfo(agent.model_exec_mode.Solo.main_model).name}</span>
           </span>
         {:else}
           <div class="badge badge-secondary gap-2">
             Dual
           </div>
           <span class="ml-2 text-sm">
-            主模型: <span class:text-red-500={getModelInfo(agent.exec_mode.Dual.main_model).isUnknown}>{getModelInfo(agent.exec_mode.Dual.main_model).name}</span> | 
-            辅助模型: <span class:text-red-500={getModelInfo(agent.exec_mode.Dual.ground_model).isUnknown}>{getModelInfo(agent.exec_mode.Dual.ground_model).name}</span>
+            主模型: <span class:text-red-500={getModelInfo(agent.model_exec_mode.Dual.main_model).isUnknown}>{getModelInfo(agent.model_exec_mode.Dual.main_model).name}</span> | 
+            辅助模型: <span class:text-red-500={getModelInfo(agent.model_exec_mode.Dual.ground_model).isUnknown}>{getModelInfo(agent.model_exec_mode.Dual.ground_model).name}</span>
           </span>
+        {/if}
+      </div>
+
+      <div class="mt-2">
+        {#if agent.chat_mode === "ChatOnly"}
+          <div class="badge badge-success gap-2">
+            仅聊天
+          </div>
+        {:else}
+          <div class="badge badge-warning gap-2">
+            主动输入
+          </div>
         {/if}
       </div>
     </div>

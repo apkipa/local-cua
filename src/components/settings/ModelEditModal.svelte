@@ -215,14 +215,24 @@
           class="p-[10px] border border-my-border-200 rounded"
         />
         <label for="model-type">模型类型</label>
-        <select
-          id="model-type"
-          bind:value={model.model_type}
-          class="p-[10px] border border-my-border-200 rounded"
-        >
-          <option value="Main">Main</option>
-          <option value="Ground">Ground</option>
-        </select>
+        <div class="tabs tabs-box tabs-sm">
+          <input
+            type="radio"
+            name="model-type"
+            value="Main"
+            bind:group={model.model_type}
+            class="tab"
+            aria-label="Main"
+          />
+          <input
+            type="radio"
+            name="model-type"
+            value="Ground"
+            bind:group={model.model_type}
+            class="tab"
+            aria-label="Ground"
+          />
+        </div>
         <label for="endpoint">端点</label>
         <input
           id="endpoint"

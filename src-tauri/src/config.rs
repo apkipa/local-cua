@@ -125,11 +125,12 @@ pub struct AgentConfig {
     pub id: Uuid,
     pub name: String,
     pub description: String,
-    pub exec_mode: AgentExecuteMode,
+    pub model_exec_mode: AgentModelExecuteMode,
+    pub chat_mode: AgentChatMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum AgentExecuteMode {
+pub enum AgentModelExecuteMode {
     Solo {
         main_model: Uuid,
     },
@@ -137,4 +138,16 @@ pub enum AgentExecuteMode {
         main_model: Uuid,
         ground_model: Uuid,
     },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum AgentChatMode {
+    ChatOnly,
+    ProactiveInput,
+}
+
+impl Default for AgentChatMode {
+    fn default() -> Self {
+        Self::ChatOnly
+    }
 }

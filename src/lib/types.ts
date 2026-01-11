@@ -20,15 +20,18 @@ export interface ModelConfig {
   extra_headers?: Record<string, string> | null;
 }
 
-export type AgentExecuteMode =
+export type AgentModelExecuteMode =
   | { Solo: { main_model: string } }
   | { Dual: { main_model: string; ground_model: string } };
+
+export type AgentChatMode = "ChatOnly" | "ProactiveInput";
 
 export interface AgentConfig {
   id: string;
   name: string;
   description: string;
-  exec_mode: AgentExecuteMode;
+  model_exec_mode: AgentModelExecuteMode;
+  chat_mode: AgentChatMode;
 }
 
 export type ProxyMode = "off" | "manual" | "system";
@@ -44,6 +47,11 @@ export interface AppPreferences {
   agents: AgentConfig[];
   active_agent: string;
   proxy: ProxyConfig | null;
+}
+
+export interface StickyScrollApi {
+  reset: () => void;
+  scrollToBottom: () => void;
 }
 
 export type ChatAgentStatus = "Idle" | "Thinking" | "Responding";

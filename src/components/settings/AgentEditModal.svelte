@@ -1,9 +1,10 @@
 <script lang="ts">
   import Modal from "../Modal.svelte";
   import { settingsStore } from "$lib/stores/settings.svelte";
-  import type { AgentConfig, AgentExecuteMode } from "$lib/types";
-  import { RiAddLine, RiEditLine, RiCloseLine } from "svelte-remixicon";
+  import type { AgentConfig, AgentModelExecuteMode } from "$lib/types";
+  import { RiAddLine, RiEditLine, RiCloseLine, RiInformationLine } from "svelte-remixicon";
   import { autoResize } from "$lib/actions/autoResize";
+  import { tooltip } from "$lib/actions/tooltip";
   import { toast } from "svelte-sonner";
 
   let {
@@ -19,18 +20,20 @@
   let modeType = $state<"Solo" | "Dual">("Solo");
   let mainModelId = $state("");
   let groundModelId = $state("");
+  let chatMode = $state<"ChatOnly" | "ProactiveInput">("ChatOnly");
 
   $effect(() => {
     if (showModal) {
-      if ("Solo" in agent.exec_mode) {
+      if ("Solo" in agent.model_exec_mode) {
         modeType = "Solo";
-        mainModelId = agent.exec_mode.Solo.main_model;
+        mainModelId = agent.model_exec_mode.Solo.main_model;
         groundModelId = "";
       } else {
         modeType = "Dual";
-        mainModelId = agent.exec_mode.Dual.main_model;
-        groundModelId = agent.exec_mode.Dual.ground_model;
+        mainModelId = agent.model_exec_mode.Dual.main_model;
+        groundModelId = agent.model_exec_mode.Dual.ground_model;
       }
+      chatMode = agent.chat_mode;
     }
   });
 
@@ -40,7 +43,7 @@
       return;
     }
 
-    let newExecMode: AgentExecuteMode;
+    let newExecMode: AgentModelExecuteMode;
     if (modeType === "Solo") {
       if (!mainModelId) {
         toast.error("请选择主模型");
@@ -59,7 +62,8 @@
 
     const newAgent = {
       ...agent,
-      exec_mode: newExecMode,
+      model_exec_mode: newExecMode,
+      chat_mode: chatMode,
     };
 
     if (editingIndex === null) {
@@ -93,28 +97,24 @@
           placeholder="Agent 名称"
         />
 
-        <label for="exec-mode">执行模式</label>
-        <div class="flex gap-4">
-          <label class="label cursor-pointer gap-2 justify-start p-0">
-            <input
-              type="radio"
-              name="exec-mode"
-              class="radio radio-sm"
-              value="Solo"
-              bind:group={modeType}
-            />
-            <span class="label-text">Solo (单模型)</span>
-          </label>
-          <label class="label cursor-pointer gap-2 justify-start p-0">
-            <input
-              type="radio"
-              name="exec-mode"
-              class="radio radio-sm"
-              value="Dual"
-              bind:group={modeType}
-            />
-            <span class="label-text">Dual (双模型)</span>
-          </label>
+        <label for="model-exec-mode">模型执行模式</label>
+        <div class="tabs tabs-box tabs-sm">
+          <input
+            type="radio"
+            name="model-exec-mode"
+            value="Solo"
+            bind:group={modeType}
+            class="tab"
+            aria-label="Solo"
+          />
+          <input
+            type="radio"
+            name="model-exec-mode"
+            value="Dual"
+            bind:group={modeType}
+            class="tab"
+            aria-label="Dual"
+          />
         </div>
 
         <label for="main-model">主模型</label>
@@ -142,6 +142,40 @@
             {/each}
           </select>
         {/if}
+
+        <label for="chat-mode">聊天模式</label>
+        <div class="flex items-center gap-2">
+          <div class="tabs tabs-box tabs-sm">
+            <input
+              type="radio"
+              name="chat-mode"
+              value="ChatOnly"
+              bind:group={chatMode}
+              class="tab"
+              aria-label="仅聊天"
+            />
+            <input
+              type="radio"
+              name="chat-mode"
+              value="ProactiveInput"
+              bind:group={chatMode}
+              class="tab"
+              aria-label="主动输入"
+            />
+          </div>
+          <button
+            class="btn btn-ghost btn-sm btn-circle"
+            use:tooltip={{
+              content: `"仅聊天": 不启用 CUA\n"主动输入": 主动向模型驱动 CUA 循环`,
+              placement: "top-start",
+              interactive: true,
+              delay: 200,
+            }}
+            aria-label="聊天模式说明"
+          >
+            <RiInformationLine class="text-lg" />
+          </button>
+        </div>
       </div>
 
       <div class="flex flex-col gap-1">

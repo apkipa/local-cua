@@ -210,7 +210,9 @@ fn build_llm_client(
     // Convert ModelCapabilities to LlmClientCapabilities
     let send_reasonings = match primary_model.capabilities.preserve_reasoning {
         crate::config::ModelPreserveReasoningMode::Never => llm::LlmSendReasoningMode::DoNotSend,
-        crate::config::ModelPreserveReasoningMode::CurrentOnly => llm::LlmSendReasoningMode::SendCurrentTurnOnly,
+        crate::config::ModelPreserveReasoningMode::CurrentOnly => {
+            llm::LlmSendReasoningMode::SendCurrentTurnOnly
+        }
         crate::config::ModelPreserveReasoningMode::All => llm::LlmSendReasoningMode::SendAll,
     };
 
@@ -264,12 +266,12 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
             .cloned()
             .context(format!("Failed to resolve model with ID {}", model_id))
     };
-    let (primary_model, secondary_model) = match current_agent.exec_mode {
-        crate::config::AgentExecuteMode::Solo { main_model } => {
+    let (primary_model, secondary_model) = match current_agent.model_exec_mode {
+        crate::config::AgentModelExecuteMode::Solo { main_model } => {
             let primary_model = resolve_model(main_model)?;
             (primary_model, None)
         }
-        crate::config::AgentExecuteMode::Dual {
+        crate::config::AgentModelExecuteMode::Dual {
             main_model,
             ground_model,
         } => {
@@ -351,17 +353,40 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
         system_message_prefix.push(LlmChatMessage::user_text(instruction_text));
     }
 
-    let tools = vec![LlmToolDefinition::new(
-        "get_current_time",
-        Some("Get the current system time in ISO 8601 format".to_string()),
-        Some(json!({
-            "type": "object",
-            "properties": {},
-            "required": []
-        })),
-    )];
+    let agent_chat_mode = current_agent.chat_mode;
 
-    let client = build_llm_client(&primary_model, &app_config, tools)?;
+    let native_handle = state
+        .lock()
+        .unwrap()
+        .capture
+        .target
+        .as_ref()
+        .map(|t| t.native_handle());
+
+    let agent_tools = match agent_chat_mode {
+        crate::config::AgentChatMode::ChatOnly => vec![],
+        crate::config::AgentChatMode::ProactiveInput => {
+            let mut tools: Vec<Box<dyn agent::tool::AgentTool + Send>> =
+                vec![Box::new(agent::tool::GetTimeTool)];
+            if let Some(handle) = native_handle {
+                tools.push(Box::new(agent::tool::ClickTool::new(handle)));
+            }
+            tools
+        }
+    };
+
+    let client = build_llm_client(
+        &primary_model,
+        &app_config,
+        agent_tools
+            .iter()
+            .map(|t| LlmToolDefinition {
+                name: t.name().to_string(),
+                description: Some(t.description().to_string()),
+                schema: Some(t.parameters_schema()),
+            })
+            .collect(),
+    )?;
 
     // Tool call loop
     loop {
@@ -431,23 +456,25 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
         }
 
         // 工具调用可能很耗时：在不持有锁的情况下执行，完成后再加锁写入消息
-        let tool_response_messages = tool_calls
-            .into_iter()
-            .map(|tool_call| {
-                let result = match tool_call.tool_name.as_str() {
-                    "get_current_time" => chrono::Utc::now().to_rfc3339(),
-                    _ => "Unknown tool".to_string(),
-                };
-                LlmChatMessage::tool_response(
-                    tool_call.call_id,
-                    LlmChatMessageContent::text(result),
-                )
-            })
-            .collect::<Vec<_>>();
+        for tool_call in tool_calls {
+            let result = agent_tools.iter().find_map(|t| {
+                if t.name() == tool_call.tool_name {
+                    Some(t.execute(&tool_call.arguments))
+                } else {
+                    None
+                }
+            });
+            let result = match result {
+                Some(Ok(res)) => res.to_string(),
+                Some(Err(e)) => return Err(e),
+                None => format!("Tool not found: `{}`", tool_call.tool_name),
+            };
+            let tool_resp = LlmChatMessage::tool_response(
+                tool_call.call_id,
+                LlmChatMessageContent::text(result),
+            );
 
-        let mut state_guard = state.lock().unwrap();
-        for message in tool_response_messages {
-            append_message(&mut state_guard, message);
+            append_message(&mut state.lock().unwrap(), tool_resp);
         }
     }
 }

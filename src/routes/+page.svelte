@@ -4,12 +4,13 @@
   import { onMount } from "svelte";
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { SvelteSet } from 'svelte/reactivity';
+  import { writable } from 'svelte/store';
   import SettingsModal from '../components/settings/SettingsModal.svelte';
   import { themeManager } from '$lib/stores/theme.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine, RiEditLine } from 'svelte-remixicon';
   import { toast } from 'svelte-sonner';
-  import type { ChatAgentStatus, ChatMessage, LlmChatMessageContent, LlmChatMessageContentPart, AppMessageEvent } from '$lib/types';
+  import type { ChatAgentStatus, ChatMessage, LlmChatMessageContent, LlmChatMessageContentPart, AppMessageEvent, StickyScrollApi } from '$lib/types';
   import { tooltip } from '$lib/actions/tooltip';
   import { stickyScroll } from '$lib/actions/stickyScroll';
 
@@ -66,6 +67,9 @@
   let errorMessage = $state<string | null>(null);
 
   let isEditMode = $state(false);
+
+  // Sticky scroll API store
+  let scrollApi = writable<StickyScrollApi | null>(null);
 
   let activeAgentName = $derived(settingsStore.config.active_agent ? settingsStore.config.agents.find(a => a.id === settingsStore.config.active_agent)?.name : null);
 
@@ -182,6 +186,8 @@
       if (isEditMode) {
         isEditMode = false;
       }
+      // Reset scroll position when clearing chat
+      $scrollApi?.reset();
     } else {
       isClearConfirming = false;
     }
@@ -288,7 +294,7 @@
       </button>
     </div>
   </header>
-  <div class="flex-1 overflow-y-auto p-[10px] {messages.length === 0 ? '' : '[scrollbar-gutter:stable]'}" use:stickyScroll>
+  <div class="flex-1 overflow-y-auto p-[10px] {messages.length === 0 ? '' : '[scrollbar-gutter:stable]'}" use:stickyScroll={{ api: scrollApi }}>
     {#if messages.length === 0}
       <div class="flex flex-col items-center justify-center h-full text-neutral-400">
         <RiChatAi4Line size="48" class="mb-4 text-neutral-400" />
