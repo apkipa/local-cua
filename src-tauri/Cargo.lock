@@ -3171,6 +3171,7 @@ dependencies = [
  "anyhow_serde",
  "arboard",
  "async-openai",
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "chrono",

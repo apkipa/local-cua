@@ -158,7 +158,6 @@ pub fn create_default_d3d11_device()
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
     };
-    use windows::Win32::System::Com::CLSCTX_ALL;
     let mut device = None;
     unsafe {
         D3D11CreateDevice(

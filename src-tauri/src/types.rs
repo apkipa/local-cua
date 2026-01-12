@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::llm::{LlmChatMessage, LlmChatStreamDeltaResponse};
+use crate::llm::{LlmChatMessage, LlmChatMessageContentPart, LlmChatStreamDeltaResponse};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ChatState {
@@ -44,6 +44,9 @@ pub enum AppMessageEvent {
     ClearChat,
     ChatMessageDelta {
         delta: LlmChatStreamDeltaResponse,
+    },
+    ChatMessageAppendToLastUser {
+        part: LlmChatMessageContentPart,
     },
     ChatAgentStatusUpdate {
         status: ChatAgentStatus,

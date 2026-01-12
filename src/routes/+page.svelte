@@ -137,6 +137,28 @@
 
         // Trigger reactivity
         messages = [...messages];
+      } else if (data.type === "ChatMessageAppendToLastUser") {
+        // Append an extra content part (e.g. proactive screenshot) to the last user message.
+        let idx = -1;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i].role === "user") {
+            idx = i;
+            break;
+          }
+        }
+
+        if (idx === -1) {
+          messages.push({
+            role: "user",
+            content: { parts: [data.part] },
+            reasoning_content: { parts: [] }
+          });
+        } else {
+          applyDelta(messages[idx].content, data.part);
+        }
+
+        // Trigger reactivity
+        messages = [...messages];
       } else if (data.type === "ClearChat") {
         messages = [];
         expandedReasoning = new SvelteSet<number>();

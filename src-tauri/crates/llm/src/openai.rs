@@ -18,8 +18,8 @@ use std::pin::Pin;
 use crate::{
     LlmChatMessage, LlmChatMessageBinaryContentPart, LlmChatMessageContent,
     LlmChatMessageContentPart, LlmChatMessageToolCallContentPart, LlmChatResponse,
-    LlmChatStreamDeltaResponse, LlmChatStreamEvent, LlmRole, LlmSendReasoningMode, LlmTokenUsage,
-    LlmRequestCompressionMode, LlmToolDefinition,
+    LlmChatStreamDeltaResponse, LlmChatStreamEvent, LlmRequestCompressionMode, LlmRole,
+    LlmSendReasoningMode, LlmTokenUsage, LlmToolDefinition,
 };
 use local_cua_eventsource::EventSourceStream;
 
@@ -146,6 +146,7 @@ impl Serialize for OpenAiToolFunction<'_> {
 
 struct OpenAiToolCall<'a> {
     tc: &'a LlmChatMessageToolCallContentPart,
+    thought_signature: Option<&'a str>,
 }
 
 impl Serialize for OpenAiToolCall<'_> {
@@ -160,7 +161,7 @@ impl Serialize for OpenAiToolCall<'_> {
             ),
         };
 
-        let mut map = serializer.serialize_map(Some(3))?;
+        let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("id", &self.tc.call_id)?;
         map.serialize_entry("type", "function")?;
         map.serialize_entry(
@@ -170,6 +171,15 @@ impl Serialize for OpenAiToolCall<'_> {
                 arguments: args.as_ref(),
             },
         )?;
+
+        if let Some(sig) = self.thought_signature {
+            if !sig.is_empty() {
+                map.serialize_entry(
+                    "extra_content",
+                    &serde_json::json!({"google": {"thought_signature": sig}}),
+                )?;
+            }
+        }
         SerializeMap::end(map)
     }
 }
@@ -327,6 +337,7 @@ impl Serialize for OpenAiContentValue<'_> {
 
 struct OpenAiToolCalls<'a> {
     parts: &'a [LlmChatMessageContentPart],
+    reasoning_signature: Option<&'a str>,
 }
 
 impl Serialize for OpenAiToolCalls<'_> {
@@ -335,9 +346,19 @@ impl Serialize for OpenAiToolCalls<'_> {
         S: Serializer,
     {
         let mut seq = serializer.serialize_seq(None)?;
+        let mut first = true;
         for part in self.parts {
             if let LlmChatMessageContentPart::ToolCall(tc) = part {
-                seq.serialize_element(&OpenAiToolCall { tc })?;
+                let sig = if first {
+                    first = false;
+                    self.reasoning_signature
+                } else {
+                    None
+                };
+                seq.serialize_element(&OpenAiToolCall {
+                    tc,
+                    thought_signature: sig,
+                })?;
             }
         }
         SerializeSeq::end(seq)
@@ -480,6 +501,7 @@ struct OpenAiNormalMessage<'a> {
     role: LlmRole,
     include_reasoning: bool,
     msg: &'a LlmChatMessage,
+    use_reasoning_signatures: bool,
 }
 
 impl Serialize for OpenAiNormalMessage<'_> {
@@ -511,7 +533,13 @@ impl Serialize for OpenAiNormalMessage<'_> {
             },
         )?;
 
-        if self.include_reasoning && matches!(self.role, LlmRole::Assistant) {
+        // If the conversation contains a Google/Gemini `reasoning_signature`, treat the provider
+        // as "google flavor": do not send `reasoning_content` (opaque reasoning should be
+        // round-tripped via signature instead).
+        if !self.use_reasoning_signatures
+            && self.include_reasoning
+            && matches!(self.role, LlmRole::Assistant)
+        {
             if ir_content_has_any_flattened_output(&self.msg.reasoning_content) {
                 map.serialize_entry(
                     "reasoning_content",
@@ -522,11 +550,37 @@ impl Serialize for OpenAiNormalMessage<'_> {
             }
         }
 
+        // If there are no tool calls, attach the signature on the assistant message itself.
+        // Signature sending follows `LlmSendReasoningMode` via `include_reasoning`.
+        if self.use_reasoning_signatures
+            && self.include_reasoning
+            && matches!(self.role, LlmRole::Assistant)
+            && !has_tool_calls
+        {
+            if let Some(sig) = self.msg.reasoning_signature.as_deref() {
+                if !sig.is_empty() {
+                    map.serialize_entry(
+                        "extra_content",
+                        &serde_json::json!({"google": {"thought_signature": sig}}),
+                    )?;
+                }
+            }
+        }
+
         if has_tool_calls {
             map.serialize_entry(
                 "tool_calls",
                 &OpenAiToolCalls {
                     parts: &self.msg.content.parts,
+                    // For Google flavor, the signature (if present) must be placed on the first
+                    // tool call object.
+                    // Signature sending follows `LlmSendReasoningMode` via `include_reasoning`.
+                    reasoning_signature: if self.use_reasoning_signatures && self.include_reasoning
+                    {
+                        self.msg.reasoning_signature.as_deref()
+                    } else {
+                        None
+                    },
                 },
             )?;
         }
@@ -547,6 +601,14 @@ impl Serialize for OpenAiMessages<'_, '_> {
         S: Serializer,
     {
         let mut seq = serializer.serialize_seq(None)?;
+
+        // Google flavor detection: if any message includes an opaque reasoning signature, do not
+        // send `reasoning_content` and instead round-trip signatures.
+        let use_reasoning_signatures = self.segments.iter().flat_map(|seg| seg.iter()).any(|m| {
+            m.reasoning_signature
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        });
 
         let mut idx = 0usize;
         for seg in self.segments {
@@ -584,6 +646,7 @@ impl Serialize for OpenAiMessages<'_, '_> {
                             role: other_role,
                             include_reasoning,
                             msg,
+                            use_reasoning_signatures,
                         })?;
                     }
                 }
@@ -1066,6 +1129,83 @@ struct ParsedStreamChunk {
     finish_reason: Option<String>,
 }
 
+/// Tracks whether we are currently inside a provider-specific `<thought>...</thought>` section.
+///
+/// Some OpenAI-compatible providers stream reasoning inside `delta.content` wrapped in these tags
+/// (and sometimes also provide an out-of-band hint like `extra_content.google.thought=true`).
+#[derive(Debug, Default, Clone, Copy)]
+struct ThoughtTagState {
+    in_thought: bool,
+}
+
+fn strip_thought_markers(s: &str) -> String {
+    // Keep this simple and predictable (no regex): tags are expected to be exact.
+    s.replace("<thought>", "").replace("</thought>", "")
+}
+
+/// Split a streamed `delta.content` string into `(reasoning_text, normal_text)` while updating
+/// `state.in_thought` based on `<thought>` / `</thought>` markers.
+fn split_by_thought_markers(input: &str, state: &mut ThoughtTagState) -> (String, String) {
+    // Fast path: no markers at all.
+    if !input.contains("<thought>") && !input.contains("</thought>") {
+        if state.in_thought {
+            return (input.to_string(), String::new());
+        }
+        return (String::new(), input.to_string());
+    }
+
+    let mut reasoning = String::new();
+    let mut content = String::new();
+
+    let mut rest = input;
+    loop {
+        let next_open = rest.find("<thought>");
+        let next_close = rest.find("</thought>");
+
+        match (next_open, next_close) {
+            (None, None) => {
+                if !rest.is_empty() {
+                    if state.in_thought {
+                        reasoning.push_str(rest);
+                    } else {
+                        content.push_str(rest);
+                    }
+                }
+                break;
+            }
+            _ => {
+                let (idx, is_open) = match (next_open, next_close) {
+                    (Some(o), Some(c)) if o < c => (o, true),
+                    (Some(o), Some(c)) if c < o => (c, false),
+                    (Some(o), None) => (o, true),
+                    (None, Some(c)) => (c, false),
+                    (Some(o), Some(_c)) => (o, true),
+                    (None, None) => unreachable!("marker existence checked above"),
+                };
+
+                let (before, after) = rest.split_at(idx);
+                if !before.is_empty() {
+                    if state.in_thought {
+                        reasoning.push_str(before);
+                    } else {
+                        content.push_str(before);
+                    }
+                }
+
+                if is_open {
+                    state.in_thought = true;
+                    rest = after.strip_prefix("<thought>").unwrap_or(after);
+                } else {
+                    state.in_thought = false;
+                    rest = after.strip_prefix("</thought>").unwrap_or(after);
+                }
+            }
+        }
+    }
+
+    (reasoning, content)
+}
+
 fn openai_usage_to_token_usage(v: &serde_json::Value) -> Option<LlmTokenUsage> {
     #[derive(Deserialize)]
     struct PromptTokensDetails {
@@ -1114,7 +1254,10 @@ fn openai_usage_to_token_usage(v: &serde_json::Value) -> Option<LlmTokenUsage> {
 ///
 /// Tool-call fragments are intentionally returned separately so the caller can aggregate them and
 /// only emit complete tool calls to downstream consumers.
-fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStreamChunk> {
+fn parse_stream_completion_data_with_state(
+    data: &str,
+    thought_state: &mut ThoughtTagState,
+) -> crate::error::Result<ParsedStreamChunk> {
     #[derive(Deserialize)]
     struct DeltaToolCallFn {
         #[serde(default)]
@@ -1132,6 +1275,8 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
         #[serde(rename = "type", default)]
         _ty: Option<String>,
         #[serde(default)]
+        extra_content: Option<DeltaToolCallExtraContent>,
+        #[serde(default)]
         function: Option<DeltaToolCallFn>,
     }
 
@@ -1141,8 +1286,30 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
         reasoning_content: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra_content: Option<DeltaExtraContent>,
         #[serde(default)]
         tool_calls: Option<Vec<DeltaToolCall>>,
+    }
+
+    #[derive(Deserialize)]
+    struct DeltaExtraContent {
+        #[serde(default)]
+        google: Option<DeltaGoogleExtra>,
+    }
+
+    #[derive(Deserialize)]
+    struct DeltaToolCallExtraContent {
+        #[serde(default)]
+        google: Option<DeltaGoogleExtra>,
+    }
+
+    #[derive(Deserialize)]
+    struct DeltaGoogleExtra {
+        #[serde(default)]
+        thought: Option<bool>,
+        #[serde(default)]
+        thought_signature: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -1201,6 +1368,25 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
         });
     };
 
+    // Some OpenAI-compatible providers (notably Google's Gemini OpenAI-compat layer) send a
+    // per-turn reasoning signature out-of-band.
+    //
+    // Observed formats:
+    // - If there is no tool call, it may appear under `delta.extra_content.google.thought_signature`.
+    // - If there is a tool call, it may appear under `delta.tool_calls[].extra_content.google.thought_signature`.
+    //
+    // The signature is opaque/encrypted metadata; we forward it as-is.
+    if let Some(sig) = delta
+        .extra_content
+        .as_ref()
+        .and_then(|x| x.google.as_ref())
+        .and_then(|g| g.thought_signature.as_deref())
+    {
+        if !sig.is_empty() {
+            events.push(LlmChatStreamEvent::ReasoningSignature(sig.to_string()));
+        }
+    }
+
     if let Some(reasoning) = delta.reasoning_content {
         if !reasoning.is_empty() {
             events.push(LlmChatStreamEvent::Delta(LlmChatStreamDeltaResponse {
@@ -1212,26 +1398,100 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
 
     if let Some(content) = delta.content {
         if !content.is_empty() {
-            events.push(LlmChatStreamEvent::Delta(LlmChatStreamDeltaResponse {
-                delta: LlmChatMessageContentPart::text(content),
-                is_reasoning: false,
-            }));
+            let thought_hint = delta
+                .extra_content
+                .as_ref()
+                .and_then(|x| x.google.as_ref())
+                .and_then(|g| g.thought)
+                .unwrap_or(false);
+
+            // Providers may stream reasoning inside `delta.content`:
+            // - wrapped by `<thought>...</thought>` tags
+            // - and/or hinted via `extra_content.google.thought=true`
+            let has_markers = content.contains("<thought>") || content.contains("</thought>");
+
+            let (reasoning_text, normal_text) = if has_markers {
+                split_by_thought_markers(&content, thought_state)
+            } else if thought_hint {
+                (strip_thought_markers(&content), String::new())
+            } else if thought_state.in_thought {
+                (content, String::new())
+            } else {
+                (String::new(), content)
+            };
+
+            if !reasoning_text.is_empty() {
+                events.push(LlmChatStreamEvent::Delta(LlmChatStreamDeltaResponse {
+                    delta: LlmChatMessageContentPart::text(reasoning_text),
+                    is_reasoning: true,
+                }));
+            }
+
+            if !normal_text.is_empty() {
+                events.push(LlmChatStreamEvent::Delta(LlmChatStreamDeltaResponse {
+                    delta: LlmChatMessageContentPart::text(normal_text),
+                    is_reasoning: false,
+                }));
+            }
         }
     }
 
     let mut tool_call_frags = Vec::new();
+    let mut no_index_counter = 0usize;
     if let Some(tool_calls) = delta.tool_calls {
         for tc in tool_calls {
-            let Some(index) = tc.index else { continue };
+            if let Some(sig) = tc
+                .extra_content
+                .as_ref()
+                .and_then(|x| x.google.as_ref())
+                .and_then(|g| g.thought_signature.as_deref())
+            {
+                if !sig.is_empty() {
+                    events.push(LlmChatStreamEvent::ReasoningSignature(sig.to_string()));
+                }
+            }
+
             let Some(func) = tc.function else {
                 continue;
             };
-            tool_call_frags.push(ToolCallDeltaFrag {
-                index,
-                id: tc.id,
-                name: func.name,
-                arguments_fragment: func.arguments,
+
+            // OpenAI-style streaming tool call fragments include `index` and may arrive in pieces.
+            // Some providers omit `index`; in that case we treat the tool call as complete and emit
+            // it immediately (no fragment aggregation needed).
+            if let Some(index) = tc.index {
+                tool_call_frags.push(ToolCallDeltaFrag {
+                    index,
+                    id: tc.id,
+                    name: func.name,
+                    arguments_fragment: func.arguments,
+                });
+                continue;
+            }
+
+            let Some(name) = func.name else {
+                continue;
+            };
+            let Some(arguments) = func.arguments else {
+                continue;
+            };
+
+            let call_id = tc.id.unwrap_or_else(|| {
+                let id = format!("no_index:{}", no_index_counter);
+                no_index_counter += 1;
+                id
             });
+
+            let args = serde_json::from_str::<serde_json::Value>(&arguments)
+                .unwrap_or_else(|_| serde_json::Value::String(arguments));
+
+            events.push(LlmChatStreamEvent::Delta(LlmChatStreamDeltaResponse {
+                delta: LlmChatMessageContentPart::ToolCall(LlmChatMessageToolCallContentPart {
+                    call_id,
+                    tool_name: name,
+                    arguments: args,
+                }),
+                is_reasoning: false,
+            }));
         }
     }
 
@@ -1240,6 +1500,13 @@ fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStream
         tool_call_frags,
         finish_reason: choice.finish_reason,
     })
+}
+
+fn parse_stream_completion_data(data: &str) -> crate::error::Result<ParsedStreamChunk> {
+    // Backwards-compatible, stateless parsing (tests and callers that don't track thought state).
+    // Note: this cannot correctly handle `<thought>` markers split across chunks.
+    let mut thought_state = ThoughtTagState::default();
+    parse_stream_completion_data_with_state(data, &mut thought_state)
 }
 
 /// Decode a full OpenAI SSE response body into deltas using the internal SSE decoder.
@@ -1256,6 +1523,7 @@ where
 
     let mut sse = EventSourceStream::new(byte_stream);
     let mut tool_acc = ToolCallAccumulator::default();
+    let mut thought_state = ThoughtTagState::default();
     let mut events = Vec::new();
 
     while let Some(ev) = sse.next().await {
@@ -1263,7 +1531,7 @@ where
         if ev.data.trim() == "[DONE]" {
             break;
         }
-        let parsed = parse_stream_completion_data(&ev.data)?;
+        let parsed = parse_stream_completion_data_with_state(&ev.data, &mut thought_state)?;
         events.extend(parsed.events);
         tool_acc.ingest(parsed.tool_call_frags);
     }
@@ -1292,7 +1560,9 @@ pub(super) async fn do_chat_completion_request(
         request_compression,
     )?;
 
-    let mut req = client.post(endpoint).header("Content-Type", "application/json");
+    let mut req = client
+        .post(endpoint)
+        .header("Content-Type", "application/json");
     if let Some(enc) = content_encoding {
         req = req.header("Content-Encoding", enc);
     }
@@ -1319,7 +1589,9 @@ async fn do_stream_chat_completion_request_inner(
 ) -> crate::error::Result<
     Pin<Box<dyn futures::Stream<Item = crate::error::Result<LlmChatStreamEvent>> + Send>>,
 > {
-    let mut req = client.post(endpoint).header("Content-Type", "application/json");
+    let mut req = client
+        .post(endpoint)
+        .header("Content-Type", "application/json");
     if let Some(enc) = content_encoding {
         req = req.header("Content-Encoding", enc);
     }
@@ -1337,44 +1609,36 @@ async fn do_stream_chat_completion_request_inner(
 
     let sse = EventSourceStream::new(resp.bytes_stream());
 
-    let stream = futures::stream::try_unfold(
-        (
-            sse,
-            VecDeque::<LlmChatStreamEvent>::new(),
-            ToolCallAccumulator::default(),
-            false,
-        ),
-        |(mut sse, mut pending, mut tool_acc, mut done)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Ok(Some((ev, (sse, pending, tool_acc, done))));
-                }
+    let stream = async_stream::try_stream! {
+        let mut sse = sse;
+        let mut pending = VecDeque::<LlmChatStreamEvent>::new();
+        let mut tool_acc = ToolCallAccumulator::default();
+        let mut thought_state = ThoughtTagState::default();
 
-                if done {
-                    let flushed = tool_acc.finalize();
-                    pending.extend(flushed);
-                    if let Some(ev) = pending.pop_front() {
-                        return Ok(Some((ev, (sse, pending, tool_acc, done))));
-                    }
-                    return Ok(None);
-                }
-
-                let Some(ev) = sse.try_next().await? else {
-                    done = true;
-                    continue;
-                };
-
-                if ev.data.trim() == "[DONE]" {
-                    done = true;
-                    continue;
-                }
-
-                let parsed = parse_stream_completion_data(&ev.data)?;
-                pending.extend(parsed.events);
-                tool_acc.ingest(parsed.tool_call_frags);
+        loop {
+            while let Some(ev) = pending.pop_front() {
+                yield ev;
             }
-        },
-    );
+
+            let Some(ev) = sse.try_next().await? else {
+                break;
+            };
+
+            if ev.data.trim() == "[DONE]" {
+                break;
+            }
+
+            let parsed = parse_stream_completion_data_with_state(&ev.data, &mut thought_state)?;
+            pending.extend(parsed.events);
+            tool_acc.ingest(parsed.tool_call_frags);
+        }
+
+        // Match OpenAI SDK behavior: emit complete tool calls only after the stream finishes.
+        pending.extend(tool_acc.finalize());
+        while let Some(ev) = pending.pop_front() {
+            yield ev;
+        }
+    };
 
     Ok(Box::pin(stream))
 }
@@ -1727,6 +1991,121 @@ mod tests {
         assert!(openai[2].get("reasoning_content").is_some());
         assert_eq!(openai[2]["reasoning_content"], "r1");
     }
+
+    #[test]
+    fn google_flavor_sends_reasoning_signature_on_first_parallel_tool_call() {
+        let mut assistant = msg(
+            LlmRole::Assistant,
+            vec![
+                LlmChatMessageContentPart::ToolCall(LlmChatMessageToolCallContentPart {
+                    call_id: "function-call-1".to_string(),
+                    tool_name: "get_current_temperature".to_string(),
+                    arguments: serde_json::json!({"location":"Paris"}),
+                }),
+                LlmChatMessageContentPart::ToolCall(LlmChatMessageToolCallContentPart {
+                    call_id: "function-call-2".to_string(),
+                    tool_name: "get_current_temperature".to_string(),
+                    arguments: serde_json::json!({"location":"London"}),
+                }),
+            ],
+        );
+        assistant.reasoning_content = LlmChatMessageContent::text("r_should_not_send");
+        assistant.reasoning_signature = Some("<Signature A>".to_string());
+
+        let openai = ir_messages_to_openai_messages(
+            vec![LlmChatMessage::user_text("Check the weather."), assistant],
+            LlmSendReasoningMode::SendAll,
+        )
+        .unwrap();
+
+        // Assistant message is the second element.
+        assert_eq!(openai[1]["role"], "assistant");
+        assert!(openai[1].get("reasoning_content").is_none());
+
+        let tool_calls = openai[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(tool_calls.len(), 2);
+        assert_eq!(tool_calls[0]["id"], "function-call-1");
+        assert_eq!(
+            tool_calls[0]["extra_content"]["google"]["thought_signature"],
+            "<Signature A>"
+        );
+        assert!(tool_calls[1].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn google_flavor_sends_reasoning_signature_on_assistant_when_no_tool_calls() {
+        let mut assistant = msg(
+            LlmRole::Assistant,
+            vec![LlmChatMessageContentPart::text("hello")],
+        );
+        assistant.reasoning_content = LlmChatMessageContent::text("r_should_not_send");
+        assistant.reasoning_signature = Some("sig_no_tools".to_string());
+
+        let openai = ir_messages_to_openai_messages(
+            vec![LlmChatMessage::user_text("hi"), assistant],
+            LlmSendReasoningMode::SendAll,
+        )
+        .unwrap();
+
+        assert_eq!(openai[1]["role"], "assistant");
+        assert!(openai[1].get("reasoning_content").is_none());
+        assert_eq!(
+            openai[1]["extra_content"]["google"]["thought_signature"],
+            "sig_no_tools"
+        );
+    }
+
+    #[test]
+    fn google_flavor_signature_is_subject_to_send_reasoning_mode_do_not_send() {
+        let mut assistant = msg(
+            LlmRole::Assistant,
+            vec![LlmChatMessageContentPart::text("hello")],
+        );
+        assistant.reasoning_content = LlmChatMessageContent::text("r_should_not_send");
+        assistant.reasoning_signature = Some("sig_hidden".to_string());
+
+        let openai = ir_messages_to_openai_messages(
+            vec![LlmChatMessage::user_text("hi"), assistant],
+            LlmSendReasoningMode::DoNotSend,
+        )
+        .unwrap();
+
+        assert_eq!(openai[1]["role"], "assistant");
+        assert!(openai[1].get("reasoning_content").is_none());
+        assert!(openai[1].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn google_flavor_send_current_turn_only_only_sends_signature_after_last_user() {
+        let mut a0 = msg(
+            LlmRole::Assistant,
+            vec![LlmChatMessageContentPart::text("a0")],
+        );
+        a0.reasoning_signature = Some("sig0".to_string());
+
+        let user = LlmChatMessage::user_text("u");
+
+        let mut a1 = msg(
+            LlmRole::Assistant,
+            vec![LlmChatMessageContentPart::text("a1")],
+        );
+        a1.reasoning_signature = Some("sig1".to_string());
+
+        let openai = ir_messages_to_openai_messages(
+            vec![a0, user, a1],
+            LlmSendReasoningMode::SendCurrentTurnOnly,
+        )
+        .unwrap();
+
+        // assistant before last user: signature should NOT be sent
+        assert!(openai[0].get("extra_content").is_none());
+
+        // assistant after last user: signature should be sent
+        assert_eq!(
+            openai[2]["extra_content"]["google"]["thought_signature"],
+            "sig1"
+        );
+    }
     #[test]
     fn parses_completion_response_with_tool_calls() {
         let resp = serde_json::json!({
@@ -1812,6 +2191,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn treats_tool_calls_without_index_as_complete_and_emits_immediately() {
+        let data1 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"do\",\"arguments\":\"{\\\"a\\\":1}\"}}]},\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let done = "data: [DONE]\n\n";
+
+        let byte_stream = stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(data1)),
+            Ok(Bytes::from(done)),
+        ]);
+
+        let events = disassemble_stream_completion_response(byte_stream)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            LlmChatStreamEvent::Delta(d) => match &d.delta {
+                LlmChatMessageContentPart::ToolCall(tc) => {
+                    assert_eq!(tc.call_id, "call_1");
+                    assert_eq!(tc.tool_name, "do");
+                    assert_eq!(tc.arguments, serde_json::json!({"a": 1}));
+                }
+                other => panic!("expected ToolCall delta, got {other:?}"),
+            },
+            other => panic!("expected Delta event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn parses_stream_usage_chunk_into_usage_event() {
         let data1 = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n";
         let done = "data: [DONE]\n\n";
@@ -1831,6 +2238,129 @@ mod tests {
                 assert_eq!(u.total_tokens, Some(3));
             }
             other => panic!("expected Usage event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn treats_extra_content_google_thought_as_reasoning_delta() {
+        let data1 = "data: {\"choices\":[{\"delta\":{\"content\":\"<thought>abc</thought>\",\"extra_content\":{\"google\":{\"thought\":true}},\"role\":\"assistant\"},\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let done = "data: [DONE]\n\n";
+
+        let byte_stream = stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(data1)),
+            Ok(Bytes::from(done)),
+        ]);
+
+        let events = disassemble_stream_completion_response(byte_stream)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            LlmChatStreamEvent::Delta(d) => {
+                assert!(d.is_reasoning);
+                assert!(matches!(&d.delta, LlmChatMessageContentPart::Text(t) if t == "abc"));
+            }
+            other => panic!("expected Delta event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn splits_thought_tags_across_chunks_into_reasoning_and_content() {
+        let data1 = "data: {\"choices\":[{\"delta\":{\"content\":\"<thought>r1\",\"role\":\"assistant\"},\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let data2 = "data: {\"choices\":[{\"delta\":{\"content\":\"r2</thought>c\",\"role\":\"assistant\"},\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let done = "data: [DONE]\n\n";
+
+        let byte_stream = stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(data1)),
+            Ok(Bytes::from(data2)),
+            Ok(Bytes::from(done)),
+        ]);
+
+        let events = disassemble_stream_completion_response(byte_stream)
+            .await
+            .unwrap();
+
+        // Streaming is incremental: reasoning may be split across chunks.
+        assert_eq!(events.len(), 3);
+
+        match &events[0] {
+            LlmChatStreamEvent::Delta(d) => {
+                assert!(d.is_reasoning);
+                assert!(matches!(&d.delta, LlmChatMessageContentPart::Text(t) if t == "r1"));
+            }
+            other => panic!("expected Delta event, got {other:?}"),
+        }
+
+        match &events[1] {
+            LlmChatStreamEvent::Delta(d) => {
+                assert!(d.is_reasoning);
+                assert!(matches!(&d.delta, LlmChatMessageContentPart::Text(t) if t == "r2"));
+            }
+            other => panic!("expected Delta event, got {other:?}"),
+        }
+
+        match &events[2] {
+            LlmChatStreamEvent::Delta(d) => {
+                assert!(!d.is_reasoning);
+                assert!(matches!(&d.delta, LlmChatMessageContentPart::Text(t) if t == "c"));
+            }
+            other => panic!("expected Delta event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn emits_reasoning_signature_event_from_google_thought_signature() {
+        let data1 = "data: {\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"sig123\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let done = "data: [DONE]\n\n";
+
+        let byte_stream = stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(data1)),
+            Ok(Bytes::from(done)),
+        ]);
+
+        let events = disassemble_stream_completion_response(byte_stream)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            LlmChatStreamEvent::ReasoningSignature(sig) => assert_eq!(sig, "sig123"),
+            other => panic!("expected ReasoningSignature event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn emits_reasoning_signature_event_from_tool_call_extra_content_google_thought_signature()
+    {
+        let data1 = "data: {\"choices\":[{\"delta\":{\"content\":\"</thought>\",\"role\":\"assistant\",\"tool_calls\":[{\"extra_content\":{\"google\":{\"thought_signature\":\"sig_tool\"}},\"function\":{\"arguments\":\"{\\\"y\\\":252,\\\"x\\\":689}\",\"name\":\"click\"},\"id\":\"function-call-1\",\"type\":\"function\"}]},\"index\":0}],\"object\":\"chat.completion.chunk\"}\n\n";
+        let done = "data: [DONE]\n\n";
+
+        let byte_stream = stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from(data1)),
+            Ok(Bytes::from(done)),
+        ]);
+
+        let events = disassemble_stream_completion_response(byte_stream)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            LlmChatStreamEvent::ReasoningSignature(sig) => assert_eq!(sig, "sig_tool"),
+            other => panic!("expected ReasoningSignature event, got {other:?}"),
+        }
+
+        match &events[1] {
+            LlmChatStreamEvent::Delta(d) => match &d.delta {
+                LlmChatMessageContentPart::ToolCall(tc) => {
+                    assert_eq!(tc.call_id, "function-call-1");
+                    assert_eq!(tc.tool_name, "click");
+                    assert_eq!(tc.arguments, serde_json::json!({"y": 252, "x": 689}));
+                }
+                other => panic!("expected ToolCall delta, got {other:?}"),
+            },
+            other => panic!("expected Delta event, got {other:?}"),
         }
     }
 

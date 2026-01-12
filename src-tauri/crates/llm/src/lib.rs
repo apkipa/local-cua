@@ -24,6 +24,7 @@ use std::pin::Pin;
 
 pub mod error;
 pub mod openai;
+pub mod gemini;
 
 /// How (and whether) to include assistant reasoning from previous turns when sending a request to a provider.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -146,7 +147,7 @@ pub struct LlmChatMessage {
     pub reasoning_content: LlmChatMessageContent,
     /// Optional reasoning signature (e.g. encrypted Gemini thoughts)
     /// for tracking round-tripped reasoning.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub reasoning_signature: Option<String>,
 }
 
@@ -477,6 +478,11 @@ pub struct LlmChatStreamDeltaResponse {
 pub enum LlmChatStreamEvent {
     /// Content/tool deltas (append text, add tool calls, etc.).
     Delta(LlmChatStreamDeltaResponse),
+    /// Provider-specific reasoning signature (e.g. Gemini encrypted thoughts signature).
+    ///
+    /// This is emitted as a separate event because it is metadata attached to the in-progress
+    /// assistant message, not a content delta.
+    ReasoningSignature(String),
     /// Token usage update (typically cumulative; may only appear at the end).
     Usage(LlmTokenUsage),
 }

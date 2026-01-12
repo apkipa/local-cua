@@ -23,10 +23,10 @@ use crate::{
     watch::win32::Win32WindowWatcherBuilder,
 };
 use anyhow_serde::Context;
+use bytes::Bytes;
 use futures::TryStreamExt;
 use minijinja::{Environment, Value};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, State, ipc::Channel};
@@ -110,6 +110,30 @@ fn append_message(state: &mut AppStateInner, message: LlmChatMessage) {
     }
 }
 
+fn append_part_to_last_user_message(state: &mut AppStateInner, part: LlmChatMessageContentPart) {
+    if let Some(last_user) = state
+        .chat_state
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| matches!(m.role, LlmRole::User))
+    {
+        last_user.content.push(part.clone());
+        if let Some(channel) = &state.channel {
+            channel
+                .send(AppMessageEvent::ChatMessageAppendToLastUser { part })
+                .unwrap();
+        }
+        return;
+    }
+
+    // Fallback: no user message yet, create one so the UI stays consistent.
+    append_message(
+        state,
+        LlmChatMessage::new(LlmRole::User, LlmChatMessageContent::from_parts(vec![part])),
+    );
+}
+
 fn append_empty_assistant_message(state: &mut AppStateInner) {
     let message = LlmChatMessage::new(LlmRole::Assistant, LlmChatMessageContent::default());
     append_message(state, message);
@@ -143,22 +167,6 @@ fn append_message_delta(state: &mut AppStateInner, delta: LlmChatStreamDeltaResp
             .send(AppMessageEvent::ChatMessageDelta { delta })
             .unwrap();
     }
-}
-
-fn content_to_plain_text(content: &LlmChatMessageContent) -> String {
-    let mut out = String::new();
-    for part in &content.parts {
-        let LlmChatMessageContentPart::Text(text) = part else {
-            continue;
-        };
-        if out.is_empty() {
-            out.push_str(text);
-        } else {
-            out.push(' ');
-            out.push_str(text);
-        }
-    }
-    out
 }
 
 fn build_llm_client(
@@ -309,49 +317,23 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
 
     let primary_system_prompt_template = primary_model.system_prompt.clone();
 
-    // 检查模板是否包含 instruction 变量
-    let template_has_instruction = primary_system_prompt_template.contains("{{instruction}}");
-    let template_instruction_at_end = primary_system_prompt_template
-        .trim()
-        .ends_with("{{instruction}}");
-    let should_append_instruction_user_message =
-        !template_has_instruction || template_instruction_at_end;
-    let should_embed_instruction_in_system_prompt =
-        template_has_instruction && !template_instruction_at_end;
-
-    // 提取第一条用户消息（如果存在）
-    let first_user_message = {
-        let state = state.lock().unwrap();
-        state.chat_state.messages.iter().find_map(|msg| {
-            if matches!(msg.role, LlmRole::User) {
-                Some(content_to_plain_text(&msg.content))
-            } else {
-                None
-            }
-        })
-    };
-
     // 使用 minijinja 渲染 system_prompt
     let env = Environment::new();
     let template = env.template_from_str(&primary_system_prompt_template)?;
     let mut context = HashMap::new();
     context.insert("language".to_string(), app_config.language.clone());
 
-    let instruction_text = first_user_message.clone().unwrap_or_default();
-    if should_embed_instruction_in_system_prompt {
-        // 模板包含 instruction，且不在尾部：将第一条用户消息渲染进系统提示
-        context.insert("instruction".to_string(), instruction_text.clone());
-    } else {
-        // 模板不包含 instruction，或 instruction 位于尾部：渲染时 instruction 设为空
-        context.insert("instruction".to_string(), "".to_string());
-    }
+    // NOTE: `instruction` is intentionally ignored. User messages should never be merged into
+    // system prompt / prefix.
+    context.insert("instruction".to_string(), "".to_string());
     let primary_system_prompt = template.render(Value::from(context))?;
 
-    let mut system_message_prefix = vec![LlmChatMessage::system_text(primary_system_prompt)];
-    // 如果模板没有 instruction，或者 instruction 位于尾部，则将 instruction 作为一条 user 消息追加在 system 后面
-    if should_append_instruction_user_message && first_user_message.is_some() {
-        system_message_prefix.push(LlmChatMessage::user_text(instruction_text));
-    }
+    // If system prompt renders to empty, omit the system message.
+    let system_message_prefix = if primary_system_prompt.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![LlmChatMessage::system_text(primary_system_prompt)]
+    };
 
     let agent_chat_mode = current_agent.chat_mode;
 
@@ -363,13 +345,37 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
         .as_ref()
         .map(|t| t.native_handle());
 
+    // ProactiveInput 模式下，agent 生命周期内维持一个 capture session，并在返回时 drop。
+    let capture_target = state.lock().unwrap().capture.target.clone();
+    let capture_session = match agent_chat_mode {
+        crate::config::AgentChatMode::ChatOnly => None,
+        crate::config::AgentChatMode::ProactiveInput => {
+            let target = capture_target.context("ProactiveInput requires a capture target")?;
+            Some(
+                target
+                    .start_capture()
+                    .context("Failed to start capture session")?,
+            )
+        }
+    };
+    let mut needs_new_user_message_for_proactive_image = false;
+    let mut did_append_first_proactive_image = false;
+
     let agent_tools = match agent_chat_mode {
         crate::config::AgentChatMode::ChatOnly => vec![],
         crate::config::AgentChatMode::ProactiveInput => {
-            let mut tools: Vec<Box<dyn agent::tool::AgentTool + Send>> =
-                vec![Box::new(agent::tool::GetTimeTool)];
+            let mut tools: Vec<Box<dyn agent::tool::AgentTool>> = vec![
+                Box::new(agent::tool::GetTimeTool),
+                Box::new(agent::tool::DelayTool),
+            ];
             if let Some(handle) = native_handle {
                 tools.push(Box::new(agent::tool::ClickTool::new(handle)));
+                tools.push(Box::new(agent::tool::LeftDoubleTool::new(handle)));
+                tools.push(Box::new(agent::tool::RightSingleTool::new(handle)));
+                tools.push(Box::new(agent::tool::HotkeyTool::new(handle)));
+                tools.push(Box::new(agent::tool::TypeTool::new(handle)));
+                tools.push(Box::new(agent::tool::DragTool::new(handle)));
+                tools.push(Box::new(agent::tool::ScrollTool::new(handle)));
             }
             tools
         }
@@ -390,6 +396,40 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
 
     // Tool call loop
     loop {
+        // 每轮开始：ProactiveInput 主动截屏并注入到 user。
+        if matches!(
+            agent_chat_mode,
+            crate::config::AgentChatMode::ProactiveInput
+        ) {
+            if let Some(sess) = capture_session.as_ref() {
+                let frame = sess.safe_get_latest_frame()?;
+                let jpeg = frame.to_jpeg(80)?;
+
+                let image_part = LlmChatMessageContentPart::binary(
+                    "image/jpeg",
+                    Bytes::from(jpeg),
+                    Some("capture.jpg".to_string()),
+                );
+
+                let mut state_guard = state.lock().unwrap();
+                if !did_append_first_proactive_image {
+                    // 第一次：把截图 part 追加到现有的最后一条 user 消息。
+                    append_part_to_last_user_message(&mut state_guard, image_part);
+                    did_append_first_proactive_image = true;
+                } else if needs_new_user_message_for_proactive_image {
+                    // 工具调用之后：新增一条 user 消息承载新截图。
+                    let content = LlmChatMessageContent::from_parts(vec![
+                        // LlmChatMessageContentPart::text("Current screen."),
+                        image_part,
+                    ]);
+                    append_message(
+                        &mut state_guard,
+                        LlmChatMessage::new(LlmRole::User, content),
+                    );
+                }
+            }
+        }
+
         let mut was_reasoning = false;
         let mut tool_calls: Vec<LlmChatMessageToolCallContentPart> = Vec::new();
 
@@ -397,23 +437,9 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
             let state = state.lock().unwrap();
             let messages = &state.chat_state.messages;
 
-            let start_index = if first_user_message.is_some()
-                && (should_embed_instruction_in_system_prompt
-                    || should_append_instruction_user_message)
-            {
-                // 寻找第一个 role 不是 User 的消息的索引
-                // position 返回的是索引，正好用于切片
-                messages
-                    .iter()
-                    .position(|msg| !matches!(msg.role, LlmRole::User))
-                    .unwrap_or(messages.len()) // 如果全是 User，则起始位置为末尾（空切片）
-            } else {
-                0
-            };
-            let history_messages: &[LlmChatMessage] = &messages[start_index..];
-
+            let history_messages: &[LlmChatMessage] = messages.as_slice();
             let request =
-                LlmRequest::new(system_message_prefix.as_slice()).append(history_messages);
+                LlmRequest::from(history_messages).prepend(system_message_prefix.as_slice());
 
             client.do_stream_chat(request)?
         };
@@ -447,6 +473,14 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
                     }
                     append_message_delta(&mut state_guard, delta);
                 }
+                LlmChatStreamEvent::ReasoningSignature(sig) => {
+                    let mut state_guard = state.lock().unwrap();
+                    if let Some(last_message) = state_guard.chat_state.messages.last_mut() {
+                        if matches!(last_message.role, LlmRole::Assistant) {
+                            last_message.reasoning_signature = Some(sig);
+                        }
+                    }
+                }
                 LlmChatStreamEvent::Usage(_usage) => {}
             }
         }
@@ -457,16 +491,11 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
 
         // 工具调用可能很耗时：在不持有锁的情况下执行，完成后再加锁写入消息
         for tool_call in tool_calls {
-            let result = agent_tools.iter().find_map(|t| {
-                if t.name() == tool_call.tool_name {
-                    Some(t.execute(&tool_call.arguments))
-                } else {
-                    None
-                }
-            });
-            let result = match result {
-                Some(Ok(res)) => res.to_string(),
-                Some(Err(e)) => return Err(e),
+            let result = match agent_tools.iter().find(|t| t.name() == tool_call.tool_name) {
+                Some(t) => match t.execute(&tool_call.arguments).await {
+                    Ok(res) => res.to_string(),
+                    Err(e) => serde_json::json!({"error": format!("{}", e)}).to_string(),
+                },
                 None => format!("Tool not found: `{}`", tool_call.tool_name),
             };
             let tool_resp = LlmChatMessage::tool_response(
@@ -476,6 +505,12 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
 
             append_message(&mut state.lock().unwrap(), tool_resp);
         }
+
+        // Delay 1 second to ensure the operations have taken effect visually
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+        // 下一轮开始时需要新增 user 消息注入截图。
+        needs_new_user_message_for_proactive_image = true;
     }
 }
 
@@ -639,7 +674,7 @@ async fn select_capture_target(
                     .unwrap();
                 Some(watcher)
             }
-            Win32NativeHandle::Monitor(hmonitor) => None,
+            Win32NativeHandle::Monitor(_hmonitor) => None,
         };
 
         {

@@ -109,6 +109,11 @@ export interface ChatMessageDeltaMessage {
   };
 }
 
+export interface ChatMessageAppendToLastUserMessage {
+  type: "ChatMessageAppendToLastUser";
+  part: LlmChatMessageContentPart;
+}
+
 export interface ClearChatMessage {
   type: "ClearChat";
 }
@@ -129,6 +134,7 @@ export type AppMessageEvent =
   | InitialChatMessage
   | NewChatMessage
   | ChatMessageDeltaMessage
+  | ChatMessageAppendToLastUserMessage
   | ClearChatMessage
   | ChatAgentStatusUpdateMessage
   | CaptureTargetStatusChangedMessage;
