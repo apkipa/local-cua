@@ -127,6 +127,8 @@ pub struct AgentConfig {
     pub description: String,
     pub model_exec_mode: AgentModelExecuteMode,
     pub chat_mode: AgentChatMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_history_images: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

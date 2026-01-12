@@ -6,6 +6,7 @@ export const DEFAULT_NEW_AGENT: AgentConfig = {
   description: "",
   model_exec_mode: { Solo: { main_model: "" } },
   chat_mode: "ChatOnly",
+  max_history_images: null,
 };
 
 export const DEFAULT_NEW_MODEL: ModelConfig = {

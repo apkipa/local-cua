@@ -32,6 +32,7 @@ export interface AgentConfig {
   description: string;
   model_exec_mode: AgentModelExecuteMode;
   chat_mode: AgentChatMode;
+  max_history_images?: number | null;
 }
 
 export type ProxyMode = "off" | "manual" | "system";

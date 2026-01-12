@@ -139,6 +139,75 @@ fn append_empty_assistant_message(state: &mut AppStateInner) {
     append_message(state, message);
 }
 
+fn count_history_images_in_content(content: &LlmChatMessageContent) -> usize {
+    content
+        .parts
+        .iter()
+        .map(|p| match p {
+            LlmChatMessageContentPart::Binary(_) => 1,
+            LlmChatMessageContentPart::ToolResponse(tr) => {
+                count_history_images_in_content(&tr.content)
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+fn trim_old_history_images_in_content(
+    content: &mut LlmChatMessageContent,
+    keep_remaining: &mut i64,
+) {
+    let mut i = content.parts.len();
+    while i > 0 {
+        i -= 1;
+        match &mut content.parts[i] {
+            LlmChatMessageContentPart::Binary(_) => {
+                if *keep_remaining > 0 {
+                    *keep_remaining -= 1;
+                } else {
+                    content.parts.remove(i);
+                }
+            }
+            LlmChatMessageContentPart::ToolResponse(tr) => {
+                trim_old_history_images_in_content(&mut tr.content, keep_remaining);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn filter_messages_by_max_history_images(
+    messages: &[LlmChatMessage],
+    max_history_images: Option<u32>,
+) -> Option<Vec<LlmChatMessage>> {
+    let Some(max) = max_history_images else {
+        return None;
+    };
+    let max = (max.max(1)) as i64;
+
+    let total_images: usize = messages
+        .iter()
+        .map(|m| {
+            count_history_images_in_content(&m.content)
+                + count_history_images_in_content(&m.reasoning_content)
+        })
+        .sum();
+    if (total_images as i64) <= max {
+        return None;
+    }
+
+    let mut keep_remaining = max;
+    let mut out_rev: Vec<LlmChatMessage> = Vec::with_capacity(messages.len());
+    for msg in messages.iter().rev() {
+        let mut msg = msg.clone();
+        trim_old_history_images_in_content(&mut msg.content, &mut keep_remaining);
+        trim_old_history_images_in_content(&mut msg.reasoning_content, &mut keep_remaining);
+        out_rev.push(msg);
+    }
+    out_rev.reverse();
+    Some(out_rev)
+}
+
 fn append_message_delta(state: &mut AppStateInner, delta: LlmChatStreamDeltaResponse) {
     let part = delta.delta.clone();
     let is_reasoning = delta.is_reasoning;
@@ -336,6 +405,7 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
     };
 
     let agent_chat_mode = current_agent.chat_mode;
+    let max_history_images = current_agent.max_history_images.map(|n| n.max(1));
 
     let native_handle = state
         .lock()
@@ -438,8 +508,14 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
             let messages = &state.chat_state.messages;
 
             let history_messages: &[LlmChatMessage] = messages.as_slice();
-            let request =
-                LlmRequest::from(history_messages).prepend(system_message_prefix.as_slice());
+            let filtered =
+                filter_messages_by_max_history_images(history_messages, max_history_images);
+            let request = if let Some(filtered_messages) = &filtered {
+                LlmRequest::from(filtered_messages.as_slice())
+                    .prepend(system_message_prefix.as_slice())
+            } else {
+                LlmRequest::from(history_messages).prepend(system_message_prefix.as_slice())
+            };
 
             client.do_stream_chat(request)?
         };

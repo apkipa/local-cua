@@ -23,6 +23,10 @@ export class SettingsStore {
       if (this.config.proxy === undefined) {
         this.config.proxy = { mode: "off" };
       }
+      this.config.agents = this.config.agents.map((agent) => ({
+        ...agent,
+        max_history_images: agent.max_history_images ?? null,
+      }));
       // Ensure models have capabilities
       this.config.models = this.config.models.map(model => ({
         ...model,

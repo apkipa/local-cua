@@ -21,9 +21,13 @@
   let mainModelId = $state("");
   let groundModelId = $state("");
   let chatMode = $state<"ChatOnly" | "ProactiveInput">("ChatOnly");
+  let maxHistoryImagesUnlimited = $state(true);
+  let maxHistoryImagesLimit = $state("");
+
+  let wasShowing = $state(false);
 
   $effect(() => {
-    if (showModal) {
+    if (showModal && !wasShowing) {
       if ("Solo" in agent.model_exec_mode) {
         modeType = "Solo";
         mainModelId = agent.model_exec_mode.Solo.main_model;
@@ -34,7 +38,17 @@
         groundModelId = agent.model_exec_mode.Dual.ground_model;
       }
       chatMode = agent.chat_mode;
+
+      const maxHistoryImages = agent.max_history_images ?? null;
+      if (maxHistoryImages === null) {
+        maxHistoryImagesUnlimited = true;
+        maxHistoryImagesLimit = "";
+      } else {
+        maxHistoryImagesUnlimited = false;
+        maxHistoryImagesLimit = String(maxHistoryImages);
+      }
     }
+    wasShowing = showModal;
   });
 
   function save() {
@@ -64,7 +78,21 @@
       ...agent,
       model_exec_mode: newExecMode,
       chat_mode: chatMode,
+      max_history_images: (() => {
+        if (maxHistoryImagesUnlimited) return null;
+        const parsed = Number.parseInt(maxHistoryImagesLimit, 10);
+        if (!Number.isFinite(parsed)) {
+          toast.error("最大历史图片数量必须为整数，或选择无限");
+          return undefined;
+        }
+        if (parsed < 1) {
+          toast.error("最大历史图片数量最小为 1");
+          return undefined;
+        }
+        return parsed;
+      })(),
     };
+    if (newAgent.max_history_images === undefined) return;
 
     if (editingIndex === null) {
       settingsStore.addAgent(newAgent);
@@ -175,6 +203,37 @@
           >
             <RiInformationLine class="text-lg" />
           </button>
+        </div>
+
+        <label for="max-history-images">最大历史图片数量</label>
+        <div class="flex items-center gap-3">
+          <input
+            id="max-history-images"
+            type="number"
+            min="1"
+            step="1"
+            value={maxHistoryImagesLimit}
+            disabled={maxHistoryImagesUnlimited}
+            oninput={(e) => (maxHistoryImagesLimit = (e.currentTarget as HTMLInputElement).value)}
+            class="p-[10px] border border-my-border-200 rounded w-full"
+            placeholder={maxHistoryImagesUnlimited ? "无限" : "例如 10"}
+          />
+          <label class="flex items-center gap-2 shrink-0 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              class="checkbox checkbox-sm"
+              bind:checked={maxHistoryImagesUnlimited}
+              onchange={(e) => {
+                const checked = (e.currentTarget as HTMLInputElement).checked;
+                if (checked) {
+                  maxHistoryImagesLimit = "";
+                } else if (!maxHistoryImagesLimit) {
+                  maxHistoryImagesLimit = "1";
+                }
+              }}
+            />
+            <span class="text-sm">无限</span>
+          </label>
         </div>
       </div>
 

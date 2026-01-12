@@ -23,8 +23,8 @@ use smallvec::SmallVec;
 use std::pin::Pin;
 
 pub mod error;
-pub mod openai;
 pub mod gemini;
+pub mod openai;
 
 /// How (and whether) to include assistant reasoning from previous turns when sending a request to a provider.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
