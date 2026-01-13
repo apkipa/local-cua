@@ -8,7 +8,7 @@
   import SettingsModal from '../components/settings/SettingsModal.svelte';
   import { themeManager } from '$lib/stores/theme.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine, RiEditLine } from 'svelte-remixicon';
+  import { RiSunLine, RiMoonLine, RiComputerLine, RiChatAi4Line, RiChatDeleteLine, RiSendPlaneFill, RiScreenshot2Line, RiSettings4Line, RiStopCircleLine, RiLoader4Line, RiArrowDownSLine, RiArrowRightSLine, RiEditLine, RiResetLeftLine } from 'svelte-remixicon';
   import { toast } from 'svelte-sonner';
   import type { ChatAgentStatus, ChatMessage, LlmChatMessageContent, LlmChatMessageContentPart, AppMessageEvent, StickyScrollApi } from '$lib/types';
   import { tooltip } from '$lib/actions/tooltip';
@@ -65,6 +65,7 @@
   let captureTitle = $state("");
   let agentStatus = $state<ChatAgentStatus>("Idle");
   let errorMessage = $state<string | null>(null);
+  let isRetrying = $state(false);
 
   let isEditMode = $state(false);
 
@@ -163,6 +164,28 @@
         messages = [];
         expandedReasoning = new SvelteSet<number>();
         pendingAutoFoldAssistantMessages = new Set<number>();
+      } else if (data.type === "TruncateChatToMessageIndex") {
+        const idx = data.index;
+        if (idx < 0) {
+          messages = [];
+          expandedReasoning = new SvelteSet<number>();
+          pendingAutoFoldAssistantMessages = new Set<number>();
+        } else {
+          const newLen = Math.min(messages.length, idx + 1);
+          messages = messages.slice(0, newLen);
+
+          const nextExpanded = new SvelteSet<number>();
+          for (const i of expandedReasoning) {
+            if (i < newLen) nextExpanded.add(i);
+          }
+          expandedReasoning = nextExpanded;
+
+          const nextPending = new Set<number>();
+          for (const i of pendingAutoFoldAssistantMessages) {
+            if (i < newLen) nextPending.add(i);
+          }
+          pendingAutoFoldAssistantMessages = nextPending;
+        }
       } else if (data.type === "CaptureTargetStatusChanged") {
         captureActive = data.is_active;
         captureTitle = data.title;
@@ -172,6 +195,16 @@
       }
     };
     await withToast(() => invoke("subscribe_to_chat", { onMessage: chatChannel }), "Failed to subscribe to chat");
+  }
+
+  async function retryChat() {
+    if (!errorMessage) return;
+    if (agentStatus !== "Idle") return;
+
+    isRetrying = true;
+    const result = await withToast(() => invoke("retry_chat"), "Failed to retry");
+    isRetrying = false;
+    return result;
   }
 
   async function sendMessage() {
@@ -235,6 +268,16 @@
         return [];
       })
       .join("");
+  }
+
+  function isErrorContent(content: LlmChatMessageContent): boolean {
+    const text = getMessageText(content);
+    try {
+      const obj = JSON.parse(text);
+      return typeof obj === 'object' && obj !== null && 'error' in obj;
+    } catch {
+      return false;
+    }
   }
 
   function cycleTheme() {
@@ -351,18 +394,19 @@
             {:else if part.type === 'tool_call'}
               <div class="mb-[10px] p-3 border border-blue-300 rounded-lg bg-blue-50 text-blue-800">
                 <div class="flex items-center gap-2">
-                  <div class="text-sm font-medium">🔧 工具调用: {part.data.tool_name}</div>
-                  <div class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                  <div class="text-sm font-medium shrink-0">🔧 工具调用: {part.data.tool_name}</div>
+                  <div class="text-xs text-blue-600 bg-blue-100 px-2 py-1 rounded truncate max-w-full">ID: {part.data.call_id}</div>
                 </div>
                 <div class="text-sm mt-2 font-mono bg-white p-2 rounded border">
                   <pre class="whitespace-pre-wrap">{JSON.stringify(part.data.arguments, null, 2)}</pre>
                 </div>
               </div>
             {:else if part.type === 'tool_response'}
-              <div class="mb-[10px] p-3 border border-green-300 rounded-lg bg-green-50 text-green-800">
+              {@const isError = isErrorContent(part.data.content)}
+              <div class="mb-[10px] p-3 border rounded-lg {isError ? 'border-red-300 bg-red-50 text-red-800' : 'border-green-300 bg-green-50 text-green-800'}">
                 <div class="flex items-center gap-2">
-                  <div class="text-sm font-medium">✅ 工具结果</div>
-                  <div class="text-xs text-green-600 bg-green-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                  <div class="text-sm font-medium shrink-0">{isError ? '❌ 工具错误' : '✅ 工具结果'}</div>
+                  <div class="text-xs {isError ? 'text-red-600 bg-red-100' : 'text-green-600 bg-green-100'} px-2 py-1 rounded truncate max-w-full">ID: {part.data.call_id}</div>
                 </div>
                 <div class="text-sm mt-2 bg-white p-2 rounded border">
                   {getMessageText(part.data.content)}
@@ -378,10 +422,11 @@
           <!-- Tool Result -->
           {#each message.content.parts as part}
             {#if part.type === 'tool_response'}
-              <div class="mb-[10px] p-3 border border-green-300 rounded-lg bg-green-50 text-green-800">
+              {@const isError = isErrorContent(part.data.content)}
+              <div class="mb-[10px] p-3 border rounded-lg {isError ? 'border-red-300 bg-red-50 text-red-800' : 'border-green-300 bg-green-50 text-green-800'}">
                 <div class="flex items-center gap-2">
-                  <div class="text-sm font-medium">✅ 工具结果</div>
-                  <div class="text-xs text-green-600 bg-green-100 px-2 py-1 rounded">ID: {part.data.call_id}</div>
+                  <div class="text-sm font-medium shrink-0">{isError ? '❌ 工具错误' : '✅ 工具结果'}</div>
+                  <div class="text-xs {isError ? 'text-red-600 bg-red-100' : 'text-green-600 bg-green-100'} px-2 py-1 rounded truncate max-w-full">ID: {part.data.call_id}</div>
                 </div>
                 <div class="text-sm mt-2 bg-white p-2 rounded border">
                   {getMessageText(part.data.content)}
@@ -396,6 +441,18 @@
       {#if errorMessage}
         <div class="mb-[10px] p-[8px_12px] rounded-lg bg-red-100 text-red-800 border border-red-300">
           <strong>错误：</strong>{errorMessage}
+        </div>
+
+        <div class="mb-[10px] flex justify-end">
+          <button
+            class="btn btn-ghost btn-sm btn-square"
+            onclick={retryChat}
+            disabled={agentStatus !== "Idle" || isRetrying}
+            use:tooltip={{ content: '重试', placement: 'top' }}
+            aria-label="重试"
+          >
+            <RiResetLeftLine size="18" class={isRetrying ? 'animate-spin' : ''} />
+          </button>
         </div>
       {/if}
     {/if}

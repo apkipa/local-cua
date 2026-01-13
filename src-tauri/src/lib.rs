@@ -11,6 +11,8 @@ pub mod watch;
 
 use std::fmt::Write;
 
+use crate::agent::tool::AgentToolCategory;
+use crate::error::*;
 use crate::{
     config::AppPreferences,
     llm::{
@@ -80,6 +82,22 @@ fn update_agent_status(
     send_agent_status_update(state);
 }
 
+fn spawn_agent_task(app: tauri::AppHandle) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let state = scopeguard::guard(state, |state| {
+            let mut state = state.lock().unwrap();
+            state.agent_task = None;
+            state.chat_state.agent_status = types::ChatAgentStatus::Idle;
+            send_agent_status_update(&state);
+        });
+
+        let res = agent_worker(app.clone(), &state).await;
+        let mut state = state.lock().unwrap();
+        state.chat_state.error_message = res.err().map(|e| report(e.as_ref()));
+    })
+}
+
 pub fn get_app_config(app: &tauri::AppHandle) -> error::Result<AppPreferences> {
     let store = app.store("app-store.json")?;
     let value = store.get("app_preferences").unwrap_or_default();
@@ -137,6 +155,27 @@ fn append_part_to_last_user_message(state: &mut AppStateInner, part: LlmChatMess
 fn append_empty_assistant_message(state: &mut AppStateInner) {
     let message = LlmChatMessage::new(LlmRole::Assistant, LlmChatMessageContent::default());
     append_message(state, message);
+}
+
+fn truncate_chat_to_message_index(state: &mut AppStateInner, index: i64) {
+    let new_len = if index < 0 {
+        0usize
+    } else {
+        (index as usize).saturating_add(1)
+    };
+
+    if new_len < state.chat_state.messages.len() {
+        state.chat_state.messages.truncate(new_len);
+    }
+
+    if let Some(channel) = &state.channel {
+        let actual_index = state.chat_state.messages.len() as i64 - 1;
+        channel
+            .send(AppMessageEvent::TruncateChatToMessageIndex {
+                index: actual_index,
+            })
+            .unwrap();
+    }
 }
 
 fn count_history_images_in_content(content: &LlmChatMessageContent) -> usize {
@@ -568,10 +607,25 @@ async fn agent_worker(app: tauri::AppHandle, state: &AppState) -> crate::error::
         // 工具调用可能很耗时：在不持有锁的情况下执行，完成后再加锁写入消息
         for tool_call in tool_calls {
             let result = match agent_tools.iter().find(|t| t.name() == tool_call.tool_name) {
-                Some(t) => match t.execute(&tool_call.arguments).await {
-                    Ok(res) => res.to_string(),
-                    Err(e) => serde_json::json!({"error": format!("{}", e)}).to_string(),
-                },
+                Some(t) => {
+                    // Security checks for Win32 window handle tools
+                    if let AgentToolCategory::Input = t.category()
+                        && let Some(window_handle) =
+                            native_handle.and_then(|h| h.as_window_handle())
+                    {
+                        if !window_handle.is_valid() {
+                            bail!("Window handle is not valid");
+                        }
+                        if !window_handle.is_foreground() {
+                            bail!("Window is not in the foreground");
+                        }
+                    }
+
+                    match t.execute(&tool_call.arguments).await {
+                        Ok(res) => res.to_string(),
+                        Err(e) => serde_json::json!({"error": format!("{}", e)}).to_string(),
+                    }
+                }
                 None => format!("Tool not found: `{}`", tool_call.tool_name),
             };
             let tool_resp = LlmChatMessage::tool_response(
@@ -632,19 +686,7 @@ fn add_message(
     append_message(&mut state, message);
 
     // update_agent_status(&mut state, types::ChatAgentStatus::Thinking, None);
-    state.agent_task = Some(tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let state = scopeguard::guard(state, |state| {
-            let mut state = state.lock().unwrap();
-            state.agent_task = None;
-            // update_agent_status(&mut state, types::ChatAgentStatus::Idle, None);
-            state.chat_state.agent_status = types::ChatAgentStatus::Idle;
-            send_agent_status_update(&state);
-        });
-        let res = agent_worker(app.clone(), &state).await;
-        let mut state = state.lock().unwrap();
-        state.chat_state.error_message = res.err().map(|e| report(e.as_ref()));
-    }));
+    state.agent_task = Some(spawn_agent_task(app));
 
     // Add agent status update
     update_agent_status(&mut state, types::ChatAgentStatus::Thinking, None);
@@ -677,6 +719,55 @@ fn stop_chat(state: State<AppState>) {
 
     // state.chat_state.agent_status = types::ChatAgentStatus::Idle;
     // send_agent_status_update(&state);
+}
+
+#[tauri::command]
+fn retry_chat(app: tauri::AppHandle, state: State<AppState>) -> error::Result<()> {
+    let mut state = state.lock().unwrap();
+
+    // NOTE (design assumption): A "valid" chat history in this project should not end up with
+    // multiple consecutive assistant messages.
+    // - Each LLM request starts by appending exactly one assistant message
+    //   (see `append_empty_assistant_message`).
+    // - Tool execution results are persisted as standalone `role=tool` messages
+    //   (via `LlmChatMessage::tool_response`), so the tail pattern becomes
+    //   `assistant -> tool -> assistant` rather than `assistant -> assistant`.
+    // Therefore, retry rollback only needs to remove trailing `tool` messages and then at most
+    // one trailing `assistant` message. If the message model changes in the future (e.g. tool
+    // results embedded into assistant-only parts), revisit this rollback logic.
+
+    if state.agent_task.is_some() {
+        error::bail!("Agent is already running");
+    }
+
+    // Rollback tail messages so retry starts from the last user turn.
+    // - If tail has tool messages, drop them all (a failed tool execution often appends these).
+    // - Then if tail is assistant, drop it as well.
+    let mut changed = false;
+    while matches!(
+        state.chat_state.messages.last().map(|m| m.role),
+        Some(LlmRole::Tool)
+    ) {
+        state.chat_state.messages.pop();
+        changed = true;
+    }
+    if matches!(
+        state.chat_state.messages.last().map(|m| m.role),
+        Some(LlmRole::Assistant)
+    ) {
+        state.chat_state.messages.pop();
+        changed = true;
+    }
+    if changed {
+        let idx = state.chat_state.messages.len() as i64 - 1;
+        truncate_chat_to_message_index(&mut state, idx);
+    }
+
+    // Clear previous error and restart agent loop.
+    state.agent_task = Some(spawn_agent_task(app));
+
+    update_agent_status(&mut state, types::ChatAgentStatus::Thinking, None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -811,6 +902,7 @@ pub fn run() {
             add_message,
             clear_chat,
             stop_chat,
+            retry_chat,
             select_capture_target,
             get_config,
             save_config,

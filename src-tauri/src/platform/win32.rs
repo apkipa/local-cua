@@ -137,6 +137,22 @@ pub enum Win32NativeHandle {
     Monitor(Win32MonitorHandle),
 }
 
+impl Win32NativeHandle {
+    pub fn as_window_handle(&self) -> Option<Win32WindowHandle> {
+        match self {
+            Win32NativeHandle::Window(h) => Some(*h),
+            _ => None,
+        }
+    }
+
+    pub fn as_monitor_handle(&self) -> Option<Win32MonitorHandle> {
+        match self {
+            Win32NativeHandle::Monitor(h) => Some(*h),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Win32WindowHandle {
     pub hwnd: NonZeroIsize,

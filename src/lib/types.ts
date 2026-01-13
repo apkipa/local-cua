@@ -119,6 +119,12 @@ export interface ClearChatMessage {
   type: "ClearChat";
 }
 
+export interface TruncateChatToMessageIndexMessage {
+  type: "TruncateChatToMessageIndex";
+  /** 0-based index; -1 means truncate to empty */
+  index: number;
+}
+
 export interface ChatAgentStatusUpdateMessage {
   type: "ChatAgentStatusUpdate";
   status: ChatAgentStatus;
@@ -137,5 +143,6 @@ export type AppMessageEvent =
   | ChatMessageDeltaMessage
   | ChatMessageAppendToLastUserMessage
   | ClearChatMessage
+  | TruncateChatToMessageIndexMessage
   | ChatAgentStatusUpdateMessage
   | CaptureTargetStatusChangedMessage;

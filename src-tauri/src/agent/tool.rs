@@ -10,6 +10,12 @@ use crate::platform::win32::Win32NativeHandle;
 //     ExecutionFailed(String),
 // }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentToolCategory {
+    System,
+    Input,
+}
+
 fn unescape_tool_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut it = input.chars();
@@ -41,6 +47,7 @@ pub trait AgentTool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
+    fn category(&self) -> AgentToolCategory;
     async fn execute(
         &self,
         parameters: &serde_json::Value,
@@ -63,6 +70,10 @@ Example (get current time):
 
     fn parameters_schema(&self) -> serde_json::Value {
         serde_json::json!({})
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::System
     }
 
     async fn execute(
@@ -96,6 +107,10 @@ Example (sleep for 500 ms):
             },
             "required": ["ms"]
         })
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::System
     }
 
     async fn execute(
@@ -192,6 +207,10 @@ Example (click center for 100 ms):
         })
     }
 
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
+    }
+
     async fn execute(
         &self,
         parameters: &serde_json::Value,
@@ -252,6 +271,10 @@ Example (double click center):
             },
             "required": ["x", "y"]
         })
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
     }
 
     async fn execute(
@@ -321,6 +344,10 @@ Example (right click center):
         })
     }
 
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
+    }
+
     async fn execute(
         &self,
         parameters: &serde_json::Value,
@@ -384,6 +411,10 @@ Example (drag left to right):
             },
             "required": ["from_x", "from_y", "to_x", "to_y"]
         })
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
     }
 
     async fn execute(
@@ -476,6 +507,10 @@ Example (scroll down 3 notches):
         })
     }
 
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
+    }
+
     async fn execute(
         &self,
         parameters: &serde_json::Value,
@@ -548,6 +583,10 @@ Example (copy):
             },
             "required": ["key"]
         })
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
     }
 
     async fn execute(
@@ -649,6 +688,10 @@ Example (type and submit):
             },
             "required": ["content"]
         })
+    }
+
+    fn category(&self) -> AgentToolCategory {
+        AgentToolCategory::Input
     }
 
     async fn execute(

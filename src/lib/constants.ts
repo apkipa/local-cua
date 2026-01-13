@@ -92,7 +92,7 @@ finished(content='xxx') # Use escape characters \\', \\\", and \\n in content pa
     name: "Gemini-3-Flash-Preview",
     model_type: "Main",
     endpoint:
-      "https://generativelanguage.googleapis.com/v1beta/models/:streamGenerateContent",
+      "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     api_key: "",
     system_prompt: String.raw`You are Gemini-3-Flash-Preview, Google's advanced AI model. Provide helpful, accurate, and comprehensive responses to user queries.
 

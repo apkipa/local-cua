@@ -287,13 +287,13 @@ pub enum LlmChatMessageContentPart {
 /// `Vec<LlmChatMessage>`.
 #[derive(Debug, Clone)]
 pub struct LlmRequest<'a> {
-    segments: SmallVec<[&'a [LlmChatMessage]; 2]>,
+    segments: SmallVec<[&'a [LlmChatMessage]; 3]>,
 }
 
 impl<'a> LlmRequest<'a> {
     /// Create a request from a single message slice.
     pub fn new(messages: &'a [LlmChatMessage]) -> Self {
-        let mut segments: SmallVec<[&'a [LlmChatMessage]; 2]> = SmallVec::new();
+        let mut segments = SmallVec::new();
         segments.push(messages);
         Self { segments }
     }

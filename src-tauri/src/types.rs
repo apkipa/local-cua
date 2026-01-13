@@ -32,6 +32,7 @@ impl Default for ChatAgentStatus {
     }
 }
 
+/// Messages sent from the backend to the frontend app
 #[derive(Debug, Serialize, Clone)]
 #[serde(tag = "type")]
 pub enum AppMessageEvent {
@@ -47,6 +48,9 @@ pub enum AppMessageEvent {
     },
     ChatMessageAppendToLastUser {
         part: LlmChatMessageContentPart,
+    },
+    TruncateChatToMessageIndex {
+        index: i64,
     },
     ChatAgentStatusUpdate {
         status: ChatAgentStatus,
